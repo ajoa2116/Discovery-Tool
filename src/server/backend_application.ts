@@ -1,3 +1,4 @@
+import { cameraGuardFor } from '../core/network/camera_operation_guard.ts';
 import { registerProjectExportRoutes } from './project_export_routes.ts';
 import {createCurrentListRouter} from './current_list_routes.ts';
 import {hasIdentity} from '../shared/identity_policy.ts';
@@ -134,9 +135,10 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
   const cameraRenderers = new CameraRendererService(cameraBrowserSessions);
 
   const connectRecheckControllers = new Map<string, AbortController>();
-  const cameraNetworkService = new CameraNetworkConfigurationService();
+  const cameraOperationGuard = cameraGuardFor(projectDb);
+  const cameraNetworkService = new CameraNetworkConfigurationService(projectDb,osVault,undefined,undefined,undefined,undefined,cameraOperationGuard);
   const duplicateRemediationService = new DuplicateRemediationService(projectDb,osVault,cameraNetworkService);
-  const cameraConfigurationService = new CameraConfigurationService(projectDb,osVault,new PreferredCameraConfigurationProvider());
+  const cameraConfigurationService = new CameraConfigurationService(projectDb,osVault,new PreferredCameraConfigurationProvider(),2,cameraOperationGuard);
   const bulkNetworkService = new BulkNetworkConfigurationService(projectDb, osVault, cameraNetworkService);
   const advancedScanService = new AdvancedScanService();
   const legacyConfigurationBoundary = new LegacyConfigurationBoundary(projectDb);

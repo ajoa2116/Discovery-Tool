@@ -1,11 +1,13 @@
+import { denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
 import { assessAuthenticatedIdentity } from '../../shared/identity_enrichment.ts';
 import { canonicalMac } from '../../shared/identity_policy.ts';
 import { Device } from '../../types/index.ts';
 import { CameraConfigurationOperation, CameraConfigurationProposal } from '../../shared/camera_configuration.ts';
 import { createHash, randomBytes } from 'node:crypto';
+import net from 'node:net';
 
 export type DriverCapabilityState = 'SUPPORTED'|'UNSUPPORTED'|'UNKNOWN'|'REQUIRES_AUTHENTICATION'|'TRANSPORT_UNAVAILABLE';
-export type DriverErrorCode = 'AUTHENTICATION_FAILED'|'UNSUPPORTED'|'TIMEOUT'|'REFUSED'|'UNREACHABLE'|'MALFORMED_RESPONSE'|'VENDOR_ERROR'|'TLS_WARNING'|'AMBIGUOUS_IDENTITY'|'IDENTITY_CONFLICT'|'INSUFFICIENT_IDENTITY'|'CANCELLED';
+export type DriverErrorCode = 'READ_ONLY_REQUEST_REQUIRED'|'REDIRECT_DENIED'|'AUTHENTICATION_FAILED'|'UNSUPPORTED'|'TIMEOUT'|'REFUSED'|'UNREACHABLE'|'MALFORMED_RESPONSE'|'VENDOR_ERROR'|'TLS_WARNING'|'AMBIGUOUS_IDENTITY'|'IDENTITY_CONFLICT'|'INSUFFICIENT_IDENTITY'|'CANCELLED';
 export interface DriverCapability { operation:CameraConfigurationOperation|'IDENTITY'|'NETWORK'; state:DriverCapabilityState; detail:string }
 export interface DriverIdentity { manufacturer?:string; model?:string; serial?:string; firmware?:string; macAddress?:string; hostname?:string }
 export interface DriverValues { deviceName?:string; ntp?:{fromDhcp:boolean;servers:string[]}; timeZone?:string; onvifEnabled?:boolean }
@@ -17,35 +19,69 @@ export interface DriverHttpTransport { request(request:DriverHttpRequest):Promis
 
 export class CameraDriverError extends Error { constructor(message:string,public readonly code:DriverErrorCode,public readonly diagnostic?:string){super(message)} }
 
+// Exact read requests used by the four approved drivers. Unknown GETs also deny.
+const vendorReadPaths=new Set([
+  '/ISAPI/System/deviceInfo','/ISAPI/System/time/ntpServers/1','/ISAPI/System/time','/ISAPI/System/Network/ONVIF',
+  '/cgi-bin/magicBox.cgi?action=getSystemInfo',
+  '/cgi-bin/configManager.cgi?action=getConfig&name=NTP',
+  '/cgi-bin/configManager.cgi?action=getConfig&name=General',
+  '/cgi-bin/configManager.cgi?action=getConfig&name=Onvif',
+  '/stw-cgi/system.cgi?msubmenu=deviceinfo&action=view',
+  '/stw-cgi/system.cgi?msubmenu=date&action=view',
+  '/stw-cgi/system.cgi?msubmenu=ntp&action=view',
+  '/stw-cgi/network.cgi?msubmenu=onvif&action=view',
+  '/axis-cgi/basicdeviceinfo.cgi','/axis-cgi/param.cgi?action=list&group=root.Network,root.Time',
+]);
+function requireVendorRead(url:URL,method:string,body:unknown,headers?:Record<string,string>){
+  if(method!=='GET'||body!==undefined||(headers&&Reflect.ownKeys(headers).length)||
+    !['http:','https:'].includes(url.protocol)||url.username||url.password||url.hash||
+    !net.isIP(url.hostname.replace(/^\[|\]$/g,''))||!vendorReadPaths.has(url.pathname+url.search))
+    throw new CameraDriverError('Only explicitly supported vendor read requests are permitted.','READ_ONLY_REQUEST_REQUIRED');
+}
+
 export class BoundedFetchTransport implements DriverHttpTransport {
+  constructor(private readonly fetchRead:typeof fetch=globalThis.fetch){}
   async request(request:DriverHttpRequest):Promise<DriverHttpResponse>{
-    const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(()=>controller.abort(),request.timeoutMs);
-    request.signal?.addEventListener('abort',abort,{once:true});
+    // Detach everything used after an await. Caller mutation cannot retarget an auth retry.
+    const url=new URL(request.url.href),href=url.href,signal=request.signal,timeoutMs=request.timeoutMs;
+    const method=request.method,body=request.body,headers=request.headers;
+    requireVendorRead(url,method,body,headers);
+    const credential=Object.freeze({username:request.credential.username,password:request.credential.password});
+    if(signal?.aborted)throw new CameraDriverError('Vendor request cancelled.','CANCELLED');
+    const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+    signal?.addEventListener('abort',abort,{once:true});
+    const transmit=async(authorization?:string)=>{
+      requireVendorRead(new URL(href),'GET',undefined);
+      if(signal?.aborted||controller.signal.aborted)throw new CameraDriverError('Vendor read cancelled or timed out.',signal?.aborted?'CANCELLED':'TIMEOUT');
+      const response=await this.fetchRead(href,{method:'GET',headers:authorization?{Authorization:authorization}:undefined,redirect:'manual',signal:controller.signal});
+      if(response.status>=300&&response.status<400)throw new CameraDriverError('Vendor read redirects are denied.','REDIRECT_DENIED');
+      return response;
+    };
     try{
-      let response=await fetch(request.url,{method:request.method,headers:request.headers,body:request.body,signal:controller.signal});
+      let response=await transmit();
       const challenge=response.headers.get('www-authenticate');
       if(response.status===401&&challenge?.toLowerCase().startsWith('digest ')){
         const params=new Map([...challenge.matchAll(/(\w+)=(?:"([^"]*)"|([^,\s]+))/g)].map(x=>[x[1].toLowerCase(),x[2]||x[3]]));
         const realm=params.get('realm'),nonce=params.get('nonce');if(!realm||!nonce)return{status:401,headers:Object.fromEntries(response.headers.entries()),body:await response.text()};
         const algorithm=(params.get('algorithm')||'MD5').toUpperCase();if(algorithm!=='MD5')throw new CameraDriverError(`Unsupported Digest algorithm ${algorithm}.`,'UNSUPPORTED');
-        const qop=(params.get('qop')||'auth').split(',').map(x=>x.trim()).find(x=>x==='auth'),nc='00000001',cnonce=randomBytes(8).toString('hex'),uri=request.url.pathname+request.url.search,md5=(v:string)=>createHash('md5').update(v).digest('hex');
-        const ha1=md5(`${request.credential.username}:${realm}:${request.credential.password}`),ha2=md5(`${request.method}:${uri}`),digest=qop?md5(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`):md5(`${ha1}:${nonce}:${ha2}`);
-        const safeUsername=request.credential.username.replace(/["\\]/g,'');
+        const qop=(params.get('qop')||'auth').split(',').map(x=>x.trim()).find(x=>x==='auth'),nc='00000001',cnonce=randomBytes(8).toString('hex'),uri=url.pathname+url.search,md5=(v:string)=>createHash('md5').update(v).digest('hex');
+        const ha1=md5(`${credential.username}:${realm}:${credential.password}`),ha2=md5(`GET:${uri}`),digest=qop?md5(`${ha1}:${nonce}:${nc}:${cnonce}:${qop}:${ha2}`):md5(`${ha1}:${nonce}:${ha2}`);
+        const safeUsername=credential.username.replace(/["\\]/g,'');
         const auth=`Digest username="${safeUsername}",realm="${realm}",nonce="${nonce}",uri="${uri}",response="${digest}",algorithm=MD5${qop?`,qop=${qop},nc=${nc},cnonce="${cnonce}"`:''}${params.get('opaque')?`,opaque="${params.get('opaque')}"`:''}`;
-        response=await fetch(request.url,{method:request.method,headers:{...request.headers,Authorization:auth},body:request.body,signal:controller.signal});
+        await response.text();response=await transmit(auth);
       }else if(response.status===401&&challenge?.toLowerCase().startsWith('basic ')){
-        const auth=`Basic ${Buffer.from(`${request.credential.username}:${request.credential.password}`).toString('base64')}`;
-        response=await fetch(request.url,{method:request.method,headers:{...request.headers,Authorization:auth},body:request.body,signal:controller.signal});
+        const auth=`Basic ${Buffer.from(`${credential.username}:${credential.password}`).toString('base64')}`;
+        await response.text();response=await transmit(auth);
       }
       return{status:response.status,headers:Object.fromEntries(response.headers.entries()),body:await response.text()};
     }catch(error){
       if(error instanceof CameraDriverError)throw error;
-      if((error as Error).name==='AbortError')throw new CameraDriverError(request.signal?.aborted?'Vendor request cancelled.':'Vendor request timed out.',request.signal?.aborted?'CANCELLED':'TIMEOUT');
+      if((error as Error).name==='AbortError')throw new CameraDriverError(signal?.aborted?'Vendor request cancelled.':'Vendor request timed out.',signal?.aborted?'CANCELLED':'TIMEOUT');
       const message=(error as Error).message;
       if(/certificate|self signed|tls/i.test(message))throw new CameraDriverError('The camera TLS certificate is not trusted.','TLS_WARNING');
       if(/refused/i.test(message))throw new CameraDriverError('The camera refused the connection.','REFUSED');
       throw new CameraDriverError('The vendor service could not be reached.','UNREACHABLE');
-    }finally{clearTimeout(timer);request.signal?.removeEventListener('abort',abort)}
+    }finally{controller.abort();clearTimeout(timer);signal?.removeEventListener('abort',abort)}
   }
 }
 
@@ -74,8 +110,10 @@ export abstract class HttpCameraVendorDriver implements CameraVendorDriver {
   abstract apply(device:Device,credential:{username:string;password:string},operation:CameraConfigurationOperation,proposal:CameraConfigurationProposal,signal?:AbortSignal):Promise<void>;
   abstract verify(device:Device,credential:{username:string;password:string},operation:CameraConfigurationOperation,proposal:CameraConfigurationProposal,signal?:AbortSignal):Promise<boolean>;
   protected url(device:Device,path:string){const scheme=device.network.xAddr?.startsWith('https:')?'https':'http',port=device.network.port||(scheme==='https'?443:80);return new URL(path,`${scheme}://${device.network.ipAddress}:${port}`)}
+  protected async change(_device:Device,_credential:{username:string;password:string},_path:string,_method:'GET'|'PUT'|'POST'='GET',_body?:string,_signal?:AbortSignal,_headers:Record<string,string>={}):Promise<string>{return denyUnverifiedCameraWrite();}
   protected async request(device:Device,credential:{username:string;password:string},path:string,method:'GET'|'PUT'|'POST'='GET',body?:string,signal?:AbortSignal,headers:Record<string,string>={}){
-    const response=await this.transport.request({url:this.url(device,path),method,body,signal,timeoutMs:this.timeoutMs,credential,headers});
+    const url=this.url(device,path);requireVendorRead(url,method,body,headers);
+    const response=await this.transport.request({url,method,body,signal,timeoutMs:this.timeoutMs,credential,headers});
     if(response.status===401||response.status===403)throw new CameraDriverError('Camera authentication failed.','AUTHENTICATION_FAILED');
     if(response.status===404||response.status===405||response.status===501)throw new CameraDriverError('The vendor endpoint does not support this operation.','UNSUPPORTED');
     if(response.status<200||response.status>=300)throw new CameraDriverError(`Vendor request failed with HTTP ${response.status}.`,'VENDOR_ERROR',response.body.slice(0,300));

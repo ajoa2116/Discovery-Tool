@@ -173,7 +173,34 @@ export default function App() {
   const resetFilters=()=>{setStatusFilter('ALL');setDeviceTypeFilter('ALL');setManufacturerFilter('');setConfiguredFilter('ALL');setReportFilter('ALL');setProjectFilter('ALL');};
 
   // Selected devices for bulk operations (Section 39)
-  const [selectedDeviceIds, setSelectedDeviceIds] = useState<Set<string>>(new Set());
+  const [selection,setSelection]=useState<{owner:typeof locationProjectOwner;ids:Set<string>}>(()=>({owner:locationProjectOwner,ids:new Set()}));
+  const [staleSelectionNotice,setStaleSelectionNotice]=useState(0);
+  const idCounts=new Map<string,number>();
+  for(const device of project?.devices||[])if(typeof device.id==='string'&&device.id.trim())idCounts.set(device.id,(idCounts.get(device.id)||0)+1);
+  const availableSelectionIds=new Set([...idCounts].filter(([,count])=>count===1).map(([id])=>id));
+  const selectionOwned=selection.owner===locationProjectOwner&&selection.owner===locationProjectOwnerRef.current;
+  const selectedDeviceIds=new Set(selectionOwned?[...selection.ids].filter(id=>availableSelectionIds.has(id)):[]);
+  const staleSelectionCount=selectionOwned?[...selection.ids].filter(id=>!availableSelectionIds.has(id)).length:selection.ids.size;
+  const setSelectedDeviceIds=(update:Set<string>|((current:Set<string>)=>Set<string>))=>{
+    const owner=locationProjectOwner;
+    if(owner!==locationProjectOwnerRef.current)return;
+    setSelection(current=>{
+      if(owner!==locationProjectOwnerRef.current)return current;
+      const base=current.owner===owner?new Set([...current.ids].filter(id=>availableSelectionIds.has(id))):new Set<string>();
+      const next=typeof update==='function'?update(base):update;
+      return {owner,ids:new Set([...next].filter(id=>availableSelectionIds.has(id)))};
+    });setStaleSelectionNotice(0);
+  };
+  useEffect(()=>{
+    const owner=locationProjectOwner;
+    setSelection(current=>{
+      const next=current.owner===owner?new Set([...current.ids].filter(id=>availableSelectionIds.has(id))):new Set<string>();
+      if(current.owner===owner&&next.size===current.ids.size)return current;
+      return {owner,ids:next};
+    });
+    if(staleSelectionCount)setStaleSelectionNotice(staleSelectionCount);
+  },[project,locationProjectOwner]);
+
 
   // Modals & Drawers
   const [isDuplicateDrawerOpen, setIsDuplicateDrawerOpen] = useState(false);
@@ -926,7 +953,7 @@ export default function App() {
         </div>
 
         {/* Section 5 & 39: Bulk Operation Bar (when items selected) */}
-        {selectedDeviceIds.size > 0 && <SelectedDeviceActions count={selectedDeviceIds.size} removing={removingSelected}
+        {(selectedDeviceIds.size > 0 || staleSelectionNotice > 0 || staleSelectionCount > 0) && <SelectedDeviceActions count={selectedDeviceIds.size} visibleCount={filteredDevices.filter(d=>selectedDeviceIds.has(d.id)).length} hiddenCount={selectedDevicesList.filter(d=>!filteredDevices.some(v=>v.id===d.id)).length} staleCount={Math.max(staleSelectionCount,staleSelectionNotice)} removing={removingSelected}
           onDiagnose={()=>void handleDiagnose(selectedDevicesList).catch(error=>window.alert(error.message))}
           onNetwork={()=>setIsBulkReIpModalOpen(true)} onDevice={()=>setIsBulkDeviceConfigOpen(true)}
           onReport={()=>{setReportScope('SELECTED');setIsSiteSurveyModalOpen(true);}} onRemove={()=>void removeSelected()}
@@ -1009,7 +1036,7 @@ export default function App() {
       />
 
       {/* Milestone 8: backend-authoritative bulk network configuration */}
-      <BulkReIpModal
+      <BulkReIpModal projectKey={JSON.stringify(locationProjectOwner)}
         isOpen={isBulkReIpModalOpen}
         onClose={() => setIsBulkReIpModalOpen(false)}
         selectedDevices={selectedDevicesList}
@@ -1073,7 +1100,7 @@ export default function App() {
         onClose={() => setSelectedDeviceForConfig(null)}
         device={selectedDeviceForConfig}
       />
-      {isBulkDeviceConfigOpen && <BulkDeviceConfigurationModal isOpen onClose={() => setIsBulkDeviceConfigOpen(false)} devices={selectedDevicesList} onChanged={fetchData} />}
+      {isBulkDeviceConfigOpen && <BulkDeviceConfigurationModal projectKey={JSON.stringify(locationProjectOwner)} isOpen onClose={() => setIsBulkDeviceConfigOpen(false)} devices={selectedDevicesList} onChanged={fetchData} />}
     </div>
   );
 }

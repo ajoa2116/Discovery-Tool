@@ -1,3 +1,51 @@
+# Current task status — CCTV-APP-014
+
+**REVIEW_REQUIRED** — APP-014 source corrections and three revised test files are prepared. No tests/builds/runtime validation or independent re-review were performed. Explicit user approval in attached request "CCTV NETWORK ASSISTANT — CCTV-APP-014 / TASK: RESOLVE APP-013 INDEPENDENT REVIEW FINDINGS" authorizes only this bounded correction package. Standing rules: [AGENTS.md](AGENTS.md). No PASS, acceptance or COMPLETE is claimed.
+
+- Goal/acceptance: correct H1 transmission denial, M1 non-reusable replacement invalidation, M2 atomic provider observations, M3 full modal target ownership and specific behavioral inert tests, preserving authenticated-MAC default denial.
+- Exact read/write scope: the 17 existing and four already-created implementation/test paths in TASK_RESULTS.md's APP-012 Amendment B exact source inventory, plus TASKS.md and TASK_RESULTS.md. Preserve existing corrections and historical evidence. No other source access.
+- Operations: inert source/document reads and edits, local read-only Git/data/hash comparisons and preparation of tests only. No tests/builds/repository scripts, dependency evaluation, real HTTP, applications/services/native/camera/network operations, agents or Git publication. No independent review is authorized in this turn; a separate fresh review remains required.
+- Preflight: codex/post-field-corrections-1 at 9d9bf9708a5bed2173a1b1bfb0143aee3acbcf0c; empty index; exactly 19 tracked modifications and four approved untracked files; all 21 inventory byte sizes/SHA-256 hashes match APP-012's recorded revisions.
+- Stop: unexpected changes, essential out-of-scope dependency, unsafe required read contract, material contract conflict, live/production authority requirement, or completed package. Routine corrections within this package are covered. Final status REVIEW_REQUIRED if complete, otherwise BLOCKED. No self-acceptance/COMPLETE or follow-on work.
+- Retained review: APP-013 static review BLOCK is supplied in this chat; it ran no tests/builds and changed no files. It identified an unfenced HTTP transport, reusable target-value comparisons, separately sampled provider tokens and incomplete modal network keys. Prior APP-012 REVIEW_REQUIRED is retained below, not current acceptance.
+- Result: H1/M1/M2/M3 corrected at source within 13 approved implementation/test files plus the two trackers; eight APP-012 source revisions retained unchanged. Final source sizes/hashes and limitations are recorded in TASK_RESULTS.md under APP-014. All camera writes remain denied. Ready for a separately initiated fresh read-only re-review, not synthetic execution or production admission. Stop at this package boundary.
+
+## Retained APP-012 status and history
+
+# Current task status — CCTV-APP-012 Amendment B
+
+**REVIEW_REQUIRED** — authorized fail-closed source implementation complete; tests/builds/runtime validation and fresh independent review remain unperformed and require separate authorization. Earlier BLOCKED/IN_PROGRESS entries below are retained history, not the current disposition. User acceptance/COMPLETE is not claimed.
+
+Current scope: original 12 implementation files plus five Amendment A driver files modified; four approved new guard/test files created after absence checks; TASKS.md/TASK_RESULTS.md updated. No other files changed. No camera write path is admitted: all current bulk, service, ONVIF/provider and vendor-driver Apply paths deny unavailable authenticated-MAC evidence. No new authentication receipt or authority-grant API exists.
+
+Prepared three mock-only/source-contract test files, executed zero. Exact source/hash inventory, limits and review requirements appear in TASK_RESULTS.md under APP-012 Amendment B completion. Existing Pair/discovery reconciliation/replacement source semantics outside this safety package were not changed. All 825/64/29 and authority/isolation gates remain preserved. Stop pending separately approved validation and independent review.
+
+## Retained task and approval history (unchanged)
+# Active task
+
+Standing rules: [AGENTS.md](AGENTS.md). Results: [TASK_RESULTS.md](TASK_RESULTS.md).
+
+## CCTV-APP-012 — Coordinated bulk operation safety correction
+
+| Field | Value |
+| --- | --- |
+| Task identifier / status | CCTV-APP-012 / BLOCKED |
+| Goal | Implement the user-approved coordinated, fail-closed camera identity, plan lifecycle and selection correction without enabling live effects. |
+| User approval reference | Explicit chat instructions "CCTV NETWORK ASSISTANT — CCTV-APP-012", "CCTV-APP-012 — LOCAL GIT PREFLIGHT AUTHORIZATION" and "CCTV-APP-012 — RESUME APPROVED IMPLEMENTATION". Approval is transcribed, not expanded. |
+| Authorized implementation files | src/core/engine/bulk_reip.ts; src/core/network/camera_configuration_service.ts; src/core/network/camera_network_service.ts; src/core/drivers/vendor_configuration_provider.ts; src/server/backend_application.ts; src/core/storage/project_db.ts; src/shared/bulk_reip.ts; src/shared/camera_configuration.ts; src/ui/App.tsx; src/ui/components/SelectedDeviceActions.tsx; src/ui/components/BulkReIpModal.tsx; src/ui/components/BulkDeviceConfigurationModal.tsx. |
+| Authorized proposed new files | src/core/network/camera_operation_guard.ts; src/test/camera_operation_guard.test.ts; src/test/bulk_target_lifecycle.test.ts; src/test/bulk_selection_contract.test.ts. All four absent before work; none created. |
+| Tracker writes | TASKS.md and TASK_RESULTS.md only for truthful approval, scope, findings and disposition. |
+| Allowed operations / checks | Named source reads and writes, preparation of mock-only tests, source-level consistency checks; separate local read-only Git preflight authorization. No tests, builds, validation scripts, application/native launches or provider operations. |
+| Acceptance criteria | Immutable ownership/identity/address/provider/proposal binding; fresh authenticated matching stored MAC; atomic single-use claims; effect-boundary cancellation; terminal-only retry; unique selections and truthful UI/results. No live readiness or authority. |
+| Expected and verified repository baseline | codex/post-field-corrections-1; 9d9bf9708a5bed2173a1b1bfb0143aee3acbcf0c; clean index/worktree before tracker writes. |
+| Current blocker | Vendor effect fencing is delegated to CameraVendorDriver.apply; its retained interface supplies only an optional AbortSignal, not a mandatory per-write guard. Concrete vendor driver bodies are outside the approved read/write scope, preventing verification or correction of all downstream camera-changing boundaries. |
+| Stopping condition reached | Required access outside approved scope / missing essential effect-boundary contract. No speculative implementation or blanket disabling of vendor support substituted for this contract. |
+| Validation / independent review | 0 tests/builds/validation scripts executed; 0 tests prepared; no independent review performed or claimed. Implementation has not started. See APP-012 in TASK_RESULTS.md. |
+| Limits / next authority | No staging, commit, push, remote access, agents, cameras, network/native effects or follow-on task. Scope amendment required before resuming; previous approvals do not cover additional drivers. |
+
+The prior accepted Stage A record below is retained as historical evidence, not a second active task. All standing security gates remain unchanged.
+
+## Retained previous task record
 # Active task
 
 Standing rules: [AGENTS.md](AGENTS.md). Results format: [TASK_RESULTS.md](TASK_RESULTS.md).
@@ -47,3 +95,19 @@ Explicit prohibitions: live Windows/Hyper-V queries; VM provisioning, boot/execu
 5. A next task always requires new explicit approval. There is no polling, automatic queue, self-assigned follow-up or recurring task loop.
 
 This task's approval comes only from the explicit user message referenced above. No next task is approved by this file.
+
+## CCTV-APP-012 Amendment A — driver review / BLOCKED
+
+Explicit user approval "CCTV-APP-012 — AMENDMENT A DRIVER SAFETY BOUNDARY AUTHORIZATION" adds read/write permission for src/core/drivers/camera_driver.ts, hikvision.ts, dahua.ts, hanwha.ts and axis.ts. The original approval and earlier blocker/history above remain retained; the driver-access restriction is resolved by this amendment.
+
+Phase 1 inspected only those five additional files. Mandatory per-effect fencing is technically implementable in the shared transport and driver calls, including state-changing GET endpoints and authentication retransmissions. No claim of a live guard or completed correction is made.
+
+Current status remains BLOCKED at Amendment A stop condition: required fresh authenticated MAC evidence is not established by the inspected provider contracts. Dahua/Hanwha/Axis identity results omit MAC; Hikvision exposes an optional normalized MAC. DriverHttpResponse exposes status/headers/body only; successful unauthenticated responses are accepted, and no authenticated-identity receipt is returned. No field names, fresh MACs or authentication receipts were invented. Additional source access alone is not requested as a substitute for response-contract evidence.
+
+Needed to resume: an authoritative response/authentication contract and sanitized inert examples for a permitted fresh MAC source for the affected providers, or an explicit user decision narrowing write support to evidence-backed paths and directing fail-closed unsupported paths. No network/reference retrieval, new file access or altered support policy is implied.
+
+Only TASKS.md and TASK_RESULTS.md changed; 17 implementation/driver files unchanged; all four proposed files absent; tests prepared/executed 0/0. Full Phase 1 findings and limitations are recorded in TASK_RESULTS.md. All standing security gates remain unchanged. No automatic resume.
+
+## CCTV-APP-012 Amendment B — IN_PROGRESS
+
+Explicit user approval "CCTV-APP-012 — AMENDMENT B FAIL-CLOSED SAFETY IMPLEMENTATION" resolves the previous evidence blocker by authorizing the coordinated architecture with unsupported camera writes denied. The original 12 implementation files, five Amendment A driver files, four create-new paths and two trackers remain the entire scope. Preserve all preceding approvals, blocker evidence and history. No test/build/runtime/live-provider execution or agent dispatch. Implementation, prepared mock-only tests and source-level consistency review only; no independent PASS or user acceptance inferred. Missing authenticated MAC provenance must deny camera-changing calls, never be synthesized. Pair/discovery/replacement semantics remain unchanged. Stop at REVIEW_REQUIRED or material security/scope blocker.

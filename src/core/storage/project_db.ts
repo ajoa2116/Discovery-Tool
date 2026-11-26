@@ -51,6 +51,7 @@ function validateProject(value: unknown): asserts value is SiteProject {
   if (!isObject(value) || typeof value.id !== 'string' || typeof value.name !== 'string') throw new ProjectValidationError('Project metadata is missing an id or name.');
   if (!Array.isArray(value.devices)) throw new ProjectValidationError('Project devices must be an array.');
   value.devices.forEach(validateDevice);
+  if(new Set(value.devices.map(device=>(device as Device).id)).size!==value.devices.length)throw new ProjectValidationError('Project contains duplicate device IDs.');
   for (const key of ['collisions', 'rogueDhcpEvents'] as const) {
     if (!Array.isArray(value[key])) throw new ProjectValidationError(`Project ${key} must be an array.`);
   }
@@ -68,6 +69,7 @@ function makeProject(name: string, location = '', description = ''): SiteProject
 
 function prepareDeviceForSave(device: Device): Device {
   const saved = sanitize(clone(device)) as Device;
+  delete (saved as Device & {cameraTargetRevision?:number}).cameraTargetRevision;
   saved.anchor = canonicalAnchor(saved.anchor);
   const status = device.sessionVerification === 'NOT_FOUND' && device.savedStatusSnapshot ? device.savedStatusSnapshot : device.status;
   saved.status = status;
@@ -79,6 +81,7 @@ function prepareDeviceForSave(device: Device): Device {
 
 function prepareLoadedDevice(device: Device): Device {
   const loaded = clone(device);
+  delete (loaded as Device & {cameraTargetRevision?:number}).cameraTargetRevision;
   loaded.anchor = canonicalAnchor(loaded.anchor);
   loaded.savedStatusSnapshot = device.savedStatusSnapshot || device.status;
   loaded.status = 'UNKNOWN';
@@ -124,6 +127,16 @@ export class SiteProjectDatabase {
   // Process-local lifetime only; never part of ProjectSession or saved bundles.
   private sessionGeneration = Symbol();
   public getSessionGeneration(): symbol { return this.sessionGeneration; }
+  // Store-owned, never imported or reset to an earlier value, including A -> B -> A.
+  private targetRevisionCounter=0;
+  private targetReplacementRevisions=new Map<string,number>();
+  private advanceTargetReplacementRevision(id:string):number {
+    if(this.targetRevisionCounter>=Number.MAX_SAFE_INTEGER)throw new ProjectValidationError('Target revision exhausted; replacement denied.');
+    const revision=++this.targetRevisionCounter;this.targetReplacementRevisions.set(id,revision);return revision;
+  }
+  public getTargetReplacementRevision(id:string):number {
+    return this.targetReplacementRevisions.get(id)??this.advanceTargetReplacementRevision(id);
+  }
   private metadataContext?: { owner: symbol; value: MetadataWriteContext };
   public getMetadataWriteContext(): MetadataWriteContext {
     const owner = this.getSessionGeneration();
@@ -148,13 +161,15 @@ export class SiteProjectDatabase {
   public getSession(): ProjectSession { const project=this.getProject(),visible=new Set(project.devices.map(d=>d.id));return { ...clone(this.session), metadataWriteContext:this.getMetadataWriteContext(), project, projectMemberDeviceIds:this.session.mode==='PROJECT'?this.getProjectMemberDevices().map(device=>device.id):[], currentListSuppression:{count:this.suppression.count,awaitingRediscovery:this.awaitingRediscovery.count,hiddenDeviceIds:this.getDevices().filter(d=>!visible.has(d.id)).map(d=>d.id)} }; }
   public getProject(): SiteProject {
     const project = clone(this.session.project);
-    project.devices = project.devices.filter(device => !this.hiddenCurrentDeviceIds.has(device.id)&&!this.suppression.hides(device,this.getDevices())&&!this.awaitingRediscovery.hides(device,this.getDevices()));
+    project.devices = project.devices.filter(device => !this.hiddenCurrentDeviceIds.has(device.id)&&!this.suppression.hides(device,this.getDevices())&&!this.awaitingRediscovery.hides(device,this.getDevices()))
+      .map(device=>({...device,cameraTargetRevision:this.getTargetReplacementRevision(device.id)}));
     project.totalDevices = project.devices.length;
     return project;
   }
 
   private resetTransientDeviceState(): void {
     this.sessionGeneration = Symbol();
+    this.targetReplacementRevisions.clear();
     this.hiddenCurrentDeviceIds.clear(); this.currentOnlyDeviceIds.clear(); this.removedProjectIdentities = [];
   }
 
@@ -321,6 +336,7 @@ export class SiteProjectDatabase {
     const timestamp = new Date().toISOString();
     const history = Array.from(new Set([...(original.network.ipAddressHistory || [original.network.ipAddress]), original.network.ipAddress, replacement.network.ipAddress]));
     const updated: Device = { ...original, ...clone(replacement), id: original.id, technician: clone(original.technician), firstSeenAt: original.firstSeenAt, anchor: clone(replacement.anchor), network: { ...clone(replacement.network), ipAddressHistory: history }, sessionVerification: 'VERIFIED', lastSeenAt: replacement.lastSeenAt || timestamp };
+    this.advanceTargetReplacementRevision(originalId);
     this.session.project.devices[index] = updated;
     const duplicateIndex = this.session.project.devices.findIndex((device, candidateIndex) => candidateIndex !== index && device.id === replacement.id && this.currentOnlyDeviceIds.has(device.id));
     if (duplicateIndex >= 0) this.session.project.devices.splice(duplicateIndex, 1);

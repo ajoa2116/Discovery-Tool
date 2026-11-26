@@ -1,4 +1,88 @@
 import {ModalViewport} from './ModalViewport.tsx';
-import React,{useState}from'react';import{Device}from'../../types/index.ts';import{BulkCameraConfigurationPlan,CameraConfigurationOperation}from'../../shared/camera_configuration.ts';import{BULK_EXECUTABLE_CONFIG_OPERATIONS,bulkCapability}from'../../shared/bulk_capabilities.ts';import{X,Settings,AlertTriangle,CheckCircle}from'lucide-react';
-interface Props{isOpen:boolean;onClose:()=>void;devices:Device[];onChanged:()=>Promise<void>}const api=async(path:string,body?:unknown)=>{const r=await fetch(`http://localhost:3001${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)}),d=await r.json();if(!r.ok)throw Error(d.error?.presentation?.message||d.error||'Bulk configuration could not be completed.');return d};const last6=(d:Device)=>d.anchor.macAddress?.replace(/[^0-9a-f]/gi,'').slice(-6).toUpperCase()||'Unknown';
-export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devices,onChanged})=>{const capturedIds=useState(()=>devices.map(d=>d.id))[0],[operation,setOperation]=useState<CameraConfigurationOperation>('NTP'),[deviceName,setDeviceName]=useState(''),[ntpDhcp,setNtpDhcp]=useState(false),[servers,setServers]=useState(''),[timeZone,setTimeZone]=useState('UTC'),[plan,setPlan]=useState<BulkCameraConfigurationPlan|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');if(!isOpen)return null;const proposal=operation==='DEVICE_NAME'?{deviceName}:operation==='NTP'?{ntp:{fromDhcp:ntpDhcp,servers:servers.split(',').map(x=>x.trim()).filter(Boolean)}}:operation==='TIME_ZONE'?{timeZone}:{};const run=async(fn:()=>Promise<void>)=>{setBusy(true);setMessage('');try{await fn()}catch(e){setMessage((e as Error).message)}finally{setBusy(false)}};const build=()=>run(async()=>{setPlan(await api('/api/bulk/configuration/plan',{deviceIds:capturedIds,operation,proposal}));setConfirmed(false)}),apply=()=>run(async()=>{if(!plan)return;setPlan({...plan,state:'EXECUTING'});setPlan(await api(`/api/bulk/configuration/${plan.batchId}/apply`,{confirmed}));await onChanged()}),retry=()=>run(async()=>{if(plan){setPlan(await api(`/api/bulk/configuration/${plan.batchId}/retry`));setConfirmed(false)}}),cancel=()=>run(async()=>{if(plan){await api(`/api/bulk/configuration/${plan.batchId}/cancel`);setPlan({...plan,state:'CANCELLED'})}}),terminal=plan&&['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state);return <ModalViewport className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"><div className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-xl dark:border-slate-700 dark:bg-slate-900"><div className="mb-4 flex justify-between"><div><h2 className="flex items-center gap-2 text-sm font-bold"><Settings className="h-4 w-4"/>Bulk Device Configuration</h2><p className="text-slate-500">Provider-validated physical camera settings for {capturedIds.length} captured stable identities.</p></div><button onClick={onClose}><X className="h-5 w-5"/></button></div><div className="modal-body">{!plan&&<div className="space-y-3"><label>Operation<select value={operation} onChange={e=>setOperation(e.target.value as CameraConfigurationOperation)} className="ml-2 rounded border bg-transparent p-2">{BULK_EXECUTABLE_CONFIG_OPERATIONS.map(id=><option key={id} value={id}>{bulkCapability(id)?.label}</option>)}</select></label>{operation==='DEVICE_NAME'&&<><label>Physical camera hostname<input value={deviceName} onChange={e=>setDeviceName(e.target.value)} className="mt-1 block w-full rounded border bg-transparent p-2"/></label><p className="text-amber-600">This changes the physical camera hostname where its authenticated provider supports it. It does not change the technician-local Name.</p></>}{operation==='NTP'&&<><label className="flex gap-2"><input type="checkbox" checked={ntpDhcp} onChange={e=>setNtpDhcp(e.target.checked)}/>Use DHCP-provided NTP</label><label>NTP servers<input value={servers} onChange={e=>setServers(e.target.value)} placeholder="ntp.example.com, 192.0.2.10" className="mt-1 block w-full rounded border bg-transparent p-2"/></label></>}{operation==='TIME_ZONE'&&<label>Camera/ONVIF TZ value<input value={timeZone} onChange={e=>setTimeZone(e.target.value)} className="mt-1 block w-full rounded border bg-transparent p-2"/></label>}{operation==='REBOOT'&&<p className="text-amber-600">Supported cameras reboot only after confirmation, with bounded concurrency and bounded reverification. Pair is never automatic.</p>}<p className="text-slate-500">Each camera uses only its explicitly saved credential association. Missing credentials and unsupported providers remain blocked.</p><button disabled={busy} onClick={build} className="rounded bg-blue-600 px-4 py-2 font-bold text-white disabled:opacity-40">Build & Validate Plan</button></div>}{plan&&<div className="space-y-3"><div className="flex flex-wrap gap-4"><strong>State: {plan.state.replaceAll('_',' ')}</strong><span>Ready: {plan.readyCount}</span><span>Blocked: {plan.blockedCount}</span><span>Completed: {plan.completedCount||0} of {plan.totalSelected||plan.items.length}</span></div><div className="rounded border">{plan.items.map(item=>{const d=devices.find(x=>x.id===item.deviceId);return <div key={item.deviceId} className="flex items-start justify-between border-b p-2 last:border-0"><div><strong>{item.name}</strong><div className="text-slate-500">{d?.network.ipAddress} · MAC Last 6 {d?last6(d):'Unknown'} · {d?.anchor.vendor} {d?.anchor.model||''}</div><div className="text-slate-500">{item.preview?.provider&&`Provider: ${item.preview.provider} · `}{item.errors.join('; ')||item.result?.message||item.state}</div></div>{item.eligibility==='READY'?<CheckCircle className="h-4 w-4 text-emerald-600"/>:<AlertTriangle className="h-4 w-4 text-amber-600"/>}</div>})}</div>{plan.state==='READY'&&<><label className="flex gap-2 rounded bg-amber-50 p-3 dark:bg-amber-950/20"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>I confirm this capability-filtered physical-camera batch. Only Ready devices will execute.</label><button disabled={busy||!confirmed||!plan.readyCount} onClick={apply} className="rounded bg-rose-700 px-4 py-2 font-bold text-white disabled:opacity-40">Apply and Verify</button><button disabled={busy} onClick={cancel} className="ml-2 rounded border px-4 py-2">Cancel Plan</button></>}{terminal&&<><button onClick={onClose} className="rounded border px-4 py-2">Done</button>{plan.items.some(x=>['FAILED','NEEDS_ATTENTION','UNKNOWN'].includes(x.state))&&<button disabled={busy} onClick={retry} className="ml-2 rounded bg-blue-600 px-4 py-2 font-bold text-white">Retry Needs Attention</button>}</>}</div>}{busy&&<p className="mt-3">Working at safe provider boundaries…</p>}{message&&<p className="mt-3 text-amber-600">{message}</p>}</div></div></ModalViewport>};
+import React,{useEffect,useRef,useState} from 'react';
+import {Device} from '../../types/index.ts';
+import {BulkCameraConfigurationPlan,CameraConfigurationOperation,cameraModalTargetKey,cameraModalRequestCurrent} from '../../shared/camera_configuration.ts';
+import {BULK_EXECUTABLE_CONFIG_OPERATIONS,bulkCapability} from '../../shared/bulk_capabilities.ts';
+interface Props{projectKey?:string;isOpen:boolean;onClose:()=>void;devices:Device[];onChanged:()=>Promise<void>}
+const api=async(path:string,body?:unknown)=>{
+ const response=await fetch('http://localhost:3001'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+ const data=await response.json();
+ if(!response.ok)throw Error(data.error?.presentation?.message||data.error||'Bulk configuration outcome unavailable.');
+ return data;
+};
+export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devices,onChanged,projectKey=''})=>{
+ const [operation,setOperation]=useState<CameraConfigurationOperation>('NTP');
+ const [deviceName,setDeviceName]=useState(''),[servers,setServers]=useState(''),[fromDhcp,setFromDhcp]=useState(false),[timeZone,setTimeZone]=useState('UTC');
+ const [planState,setPlanState]=useState<{targetKey:string;plan:BulkCameraConfigurationPlan}|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const lifetime=useRef(0),request=useRef(0),pending=useRef(false),cancelling=useRef(false);
+ const [cancellationPending,setCancellationPending]=useState(false);
+ const targetKey=cameraModalTargetKey(projectKey,devices);
+  // Hide an obsolete plan in this render, before the invalidation effect runs.
+  const plan=planState?.targetKey===targetKey?planState.plan:null;
+  const setPlan=(update:React.SetStateAction<BulkCameraConfigurationPlan|null>)=>setPlanState(previous=>{
+    const current=previous?.targetKey===targetKey?previous.plan:null;
+    const next=typeof update==='function'?update(current):update;
+    return next?{targetKey,plan:next}:null;
+  });
+ const live=useRef({isOpen,targetKey,batchId:plan?.batchId});live.current={isOpen,targetKey,batchId:plan?.batchId};
+ useEffect(()=>{lifetime.current++;request.current++;pending.current=false;setBusy(false);setPlan(null);setConfirmed(false);setCancellationPending(false);setMessage('Selection changed or dialog opened: build a new plan.');},[isOpen,targetKey]);
+ useEffect(()=>()=>{lifetime.current++;request.current++;live.current.isOpen=false},[]);
+ const run=async(fn:(current:()=>boolean)=>Promise<void>)=>{
+  if(pending.current)return;
+  const generation=lifetime.current,revision=++request.current,key=targetKey;
+  pending.current=true;setBusy(true);setMessage('');
+  const current=()=>cameraModalRequestCurrent({targetKey:key,generation,request:revision},{...live.current,generation:lifetime.current,request:request.current});
+  try{await fn(current)}catch(e){if(current())setMessage((e as Error).message)}
+  finally{if(current()){pending.current=false;setBusy(false)}}
+ };
+ const build=()=>run(async current=>{
+  setConfirmed(false);
+  const ids=[...new Set(devices.map(d=>d.id))];
+  if(ids.length<2||ids.length!==devices.length)throw Error('Select at least two unique current devices.');
+  const proposal=operation==='DEVICE_NAME'?{deviceName}:operation==='NTP'?{ntp:{fromDhcp,servers:servers.split(',').map(x=>x.trim()).filter(Boolean)}}:operation==='TIME_ZONE'?{timeZone}:{};
+  const result=await api('/api/bulk/configuration/plan',{deviceIds:ids,operation,proposal});
+  if(current())setPlan(result);
+ });
+ const apply=()=>run(async current=>{
+  if(!plan||plan.state!=='READY'||!confirmed||!plan.readyCount||cancellationPending)return;
+  const batchId=plan.batchId;setConfirmed(false);setPlan({...plan,state:'EXECUTING'});
+  const result=await api('/api/bulk/configuration/'+batchId+'/apply',{confirmed:true});
+  if(current()){setPlan(result);await onChanged()}
+ });
+ const cancel=async()=>{
+  if(!plan||cancelling.current)return;
+  const generation=lifetime.current,key=targetKey,batchId=plan.batchId;
+  cancelling.current=true;setCancellationPending(true);setConfirmed(false);
+  const current=()=>cameraModalRequestCurrent({targetKey:key,generation,batchId},{...live.current,generation:lifetime.current,request:request.current});
+  try{
+   const receipt=await api('/api/bulk/configuration/'+batchId+'/cancel');
+   if(current())setMessage(receipt.cancelled?'Cancellation requested. In-flight effects and final cancellation are not independently confirmed. Close this view before preparing a fresh plan.':'Cancellation was not confirmed. Review Tasks before retrying.');
+  }catch(e){if(current())setMessage('Cancellation outcome unavailable. Review Tasks before retrying.')}
+  finally{cancelling.current=false}
+ };
+ const retry=()=>run(async current=>{
+  if(!plan||!['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state))return;
+  const result=await api('/api/bulk/configuration/'+plan.batchId+'/retry');
+  if(current()){setPlan(result);setConfirmed(false)}
+ });
+ if(!isOpen)return null;
+ const terminal=plan&&['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state);
+ return <ModalViewport className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"><div className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-xl border bg-white p-4 text-xs dark:bg-slate-900">
+  <header className="flex justify-between"><h2>Bulk Device Configuration</h2><button onClick={onClose}>Close</button></header>
+  <p>Includes filter-hidden selections. Camera writes are denied: no fresh authenticated matching-MAC source is admitted.</p>
+  {!plan&&<div><label>Operation<select disabled={busy} value={operation} onChange={e=>setOperation(e.target.value as CameraConfigurationOperation)}>{BULK_EXECUTABLE_CONFIG_OPERATIONS.map(id=><option key={id} value={id}>{bulkCapability(id)?.label}</option>)}</select></label>
+   {operation==='DEVICE_NAME'&&<label>Physical camera hostname<input value={deviceName} onChange={e=>setDeviceName(e.target.value)}/></label>}
+   {operation==='NTP'&&<><label><input type="checkbox" checked={fromDhcp} onChange={e=>setFromDhcp(e.target.checked)}/>DHCP-provided NTP</label><label>NTP servers<input value={servers} onChange={e=>setServers(e.target.value)}/></label></>}
+   {operation==='TIME_ZONE'&&<label>Camera/ONVIF TZ value<input value={timeZone} onChange={e=>setTimeZone(e.target.value)}/></label>}
+   {operation==='REBOOT'&&<p>Reboot is camera-changing and remains denied. Pair is never automatic.</p>}
+   <button disabled={busy||new Set(devices.map(d=>d.id)).size<2} onClick={()=>void build()}>Build &amp; Validate Plan</button></div>}
+  {plan&&<section><p>Operation: {plan.operation} · State: {plan.state} · Ready: {plan.readyCount} · Blocked: {plan.blockedCount}</p>
+   {plan.items.map(item=><div key={item.deviceId}><strong>{item.name}</strong><p>Planned ID: {item.preview?.targetSnapshot?.id||item.deviceId} · MAC: {item.preview?.targetSnapshot?.mac||'Unavailable'} · Planned IP: {item.preview?.targetSnapshot?.address||'Unavailable'}</p>
+    <p>Stored snapshot, not proof of fresh physical identity. Provider: {item.preview?.provider||'Unavailable'}</p>
+    <p>Proposal: {item.preview?JSON.stringify(item.preview.proposed):'Unavailable'}</p><p>{item.errors.join('; ')||item.result?.message||item.state}</p></div>)}
+   {plan.state==='READY'&&<><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Confirm this displayed plan; blocked devices will not execute.</label><button disabled={busy||!confirmed||!plan.readyCount||cancellationPending} onClick={()=>void apply()}>Apply and Verify</button><button disabled={cancellationPending} onClick={()=>void cancel()}>Request cancellation</button></>}
+   {terminal&&<><button onClick={onClose}>Done</button>{plan.items.some(x=>['FAILED','UNKNOWN','NEEDS_ATTENTION'].includes(x.state))&&<button disabled={busy} onClick={()=>void retry()}>Create fresh retry plan</button>}</>}
+  </section>}
+  {busy&&<p>Preparing or reconciling a plan…</p>}{message&&<p role="status">{message}</p>}
+ </div></ModalViewport>;
+};
