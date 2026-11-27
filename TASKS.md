@@ -1,3 +1,28 @@
+# Current task status — APP-014 ONVIF Address-Ambiguity Correction
+
+**REVIEW_REQUIRED** — source correction and regression tests prepared under the user request “CCTV Discovery Tool — APP-014 ONVIF Address-Ambiguity Correction”. Verified branch codex/post-field-corrections-1, HEAD a93c3389ea6991d8266fd39e2f0e91b32a0afb12, empty index, and exactly 19 retained tracked modifications.
+
+- Scope is the ONVIF network-read service, its recording-fetch regressions, and task records. Reauthorize every SOAP transmission against current peer and collision evidence while preserving session, identity, endpoint, revision, cancellation, and existing duplicate-remediation rules.
+- Authorized validation is static checking and any already authorized compile-only check. No dependency or test execution outside approved confinement, camera or network operations, Git publication, or gate changes.
+
+## APP-014 GitHub checkpoint sync
+
+The user request “CCTV Discovery Tool — APP-014 GitHub Checkpoint Sync” authorizes staging the 19 existing tracked modifications, creating one checkpoint commit, and pushing normally to origin/codex/post-field-corrections-1. APP-014 remains **REVIEW_REQUIRED**. The focused regressions were prepared and remain unexecuted. Independent correction review, compile-only validation, and confined runtime validation remain pending.
+
+Open findings from the independent review include endpoint A-to-B-to-A replay, cancellation ownership, late single-camera modal responses, Apply route-to-plan matching, project ownership of denied-attempt history, and vendor destination and credential trust. Phase 18C.7T remains incomplete, the authoritative backend baseline remains 825 files with a 64-file ceiling, and all 29 caller obligations remain open. All ten authority flags remain false as listed in AGENTS.md. Camera writes remain denied.
+
+## Retained stale-target task status
+
+# Current task status — APP-014 Stale-Target Read Corrections
+
+**REVIEW_REQUIRED** — source corrections and focused tests prepared under the user request “CCTV Discovery Tool — APP-014 Stale-Target Read Corrections”. Baseline a93c3389ea6991d8266fd39e2f0e91b32a0afb12 on codex/post-field-corrections-1. Preflight confirmed a clean index and working tree.
+
+- Correct bulk selection binding and single network current-settings reads. Reject stale targets before credentialed I/O, including after vault awaits. Prepare focused negative tests that assert zero transmissions to invalidated targets.
+- Scope covers both bulk planners, single network reads, directly related selection and identity validation, and focused regression tests. Preserve camera write denial, Phase 18C.7T gates, unresolved caller obligations, and vendor transport permissions.
+- Static checks and already-authorized compile-only validation are permitted. No live operations, unauthorized dependency or test execution, commits, or pushes. Stop after reporting.
+
+## Retained APP-014 checkpoint status
+
 # Current task status — CCTV-APP-014
 
 **REVIEW_REQUIRED** — APP-014 source corrections and three revised test files are prepared. No tests/builds/runtime validation or independent re-review were performed. Explicit user approval in attached request "CCTV NETWORK ASSISTANT — CCTV-APP-014 / TASK: RESOLVE APP-013 INDEPENDENT REVIEW FINDINGS" authorizes only this bounded correction package. Standing rules: [AGENTS.md](AGENTS.md). No PASS, acceptance or COMPLETE is claimed.

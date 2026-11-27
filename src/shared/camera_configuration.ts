@@ -12,8 +12,8 @@ export interface BulkCameraConfigurationPlan{batchId:string;operation:CameraConf
 export interface CameraWriteDenialEvidence { writeAuthorization:'DENIED'; reason:'FRESH_AUTHENTICATED_MAC_UNAVAILABLE' }
 
 /** Shared by both modals. Include the entire network record, even fields added later. */
-export function cameraModalTargetKey(projectKey:string,devices:readonly {id:string;anchor:object;network:object;cameraTargetRevision?:number}[]):string {
-  return JSON.stringify([projectKey,devices.map(d=>({id:d.id,anchor:d.anchor,network:d.network,replacementRevision:d.cameraTargetRevision??null}))
+export function cameraModalTargetKey(projectKey:string,devices:readonly {id:string;anchor:object;network:object;cameraTargetRevision?:number;cameraReadStamp?:string}[]):string {
+  return JSON.stringify([projectKey,devices.map(d=>({id:d.id,anchor:d.anchor,network:d.network,replacementRevision:d.cameraTargetRevision??null,readStamp:d.cameraReadStamp??null}))
     .sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)]);
 }
 export interface CameraModalRequestOwner {targetKey:string;generation:number;request?:number;batchId?:string}

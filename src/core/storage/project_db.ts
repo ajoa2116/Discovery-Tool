@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import {SessionSuppression} from './session_suppression.ts';
 import { MetadataWriteContext, isMetadataWriteContext, MetadataWriteConflictError } from '../../shared/metadata_write_context.ts';
 import { reconcileCollisionState } from '../engine/collision_reconciliation.ts';
-import { canonicalAnchor, canonicalMac, mergeAnchors, selectIdentity, sameIdentity } from '../../shared/identity_policy.ts';
+import { canonicalAnchor, canonicalMac, hasIdentity, mergeAnchors, selectIdentity, sameIdentity } from '../../shared/identity_policy.ts';
 import { promises as fs } from 'node:fs';
 import { dirname } from 'node:path';
 import { CctvProjectBundle, Device, IPCollisionRecord, ProjectSession, ReachabilityEvidence, RogueDHCPOffer, SiteProject } from '../../types/index.ts';
@@ -69,6 +70,7 @@ function makeProject(name: string, location = '', description = ''): SiteProject
 
 function prepareDeviceForSave(device: Device): Device {
   const saved = sanitize(clone(device)) as Device;
+  delete saved.cameraReadStamp;
   delete (saved as Device & {cameraTargetRevision?:number}).cameraTargetRevision;
   saved.anchor = canonicalAnchor(saved.anchor);
   const status = device.sessionVerification === 'NOT_FOUND' && device.savedStatusSnapshot ? device.savedStatusSnapshot : device.status;
@@ -81,6 +83,7 @@ function prepareDeviceForSave(device: Device): Device {
 
 function prepareLoadedDevice(device: Device): Device {
   const loaded = clone(device);
+  delete loaded.cameraReadStamp;
   delete (loaded as Device & {cameraTargetRevision?:number}).cameraTargetRevision;
   loaded.anchor = canonicalAnchor(loaded.anchor);
   loaded.savedStatusSnapshot = device.savedStatusSnapshot || device.status;
@@ -126,6 +129,22 @@ export class SiteProjectDatabase {
   }
   // Process-local lifetime only; never part of ProjectSession or saved bundles.
   private sessionGeneration = Symbol();
+  private cameraReadSession = crypto.randomUUID();
+
+  public getCameraReadStamp(id: string): string | undefined {
+    const matches = this.getDevices().filter(device => device.id === id);
+    if (matches.length !== 1 || !hasIdentity(matches[0]) || matches[0].identityConflicts?.length) return undefined;
+    return this.cameraReadStamp(matches[0]);
+  }
+
+  private cameraReadStamp(device: Device): string {
+    const { macAddress, onvifEndpointUuid, serialNumber, vendor, model } = device.anchor;
+    const { ipAddress, port, protocol, xAddr, xAddrs } = device.network;
+    const snapshot = [this.cameraReadSession, device.id, this.getTargetReplacementRevision(device.id),
+      macAddress, onvifEndpointUuid, serialNumber, vendor, model, ipAddress, port, protocol, xAddr, xAddrs];
+    return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  }
+
   public getSessionGeneration(): symbol { return this.sessionGeneration; }
   // Store-owned, never imported or reset to an earlier value, including A -> B -> A.
   private targetRevisionCounter=0;
@@ -162,13 +181,14 @@ export class SiteProjectDatabase {
   public getProject(): SiteProject {
     const project = clone(this.session.project);
     project.devices = project.devices.filter(device => !this.hiddenCurrentDeviceIds.has(device.id)&&!this.suppression.hides(device,this.getDevices())&&!this.awaitingRediscovery.hides(device,this.getDevices()))
-      .map(device=>({...device,cameraTargetRevision:this.getTargetReplacementRevision(device.id)}));
+      .map(device=>({...device,cameraTargetRevision:this.getTargetReplacementRevision(device.id),cameraReadStamp:this.cameraReadStamp(device)}));
     project.totalDevices = project.devices.length;
     return project;
   }
 
   private resetTransientDeviceState(): void {
     this.sessionGeneration = Symbol();
+    this.cameraReadSession = crypto.randomUUID();
     this.targetReplacementRevisions.clear();
     this.hiddenCurrentDeviceIds.clear(); this.currentOnlyDeviceIds.clear(); this.removedProjectIdentities = [];
   }
@@ -348,6 +368,7 @@ export class SiteProjectDatabase {
   public removeDeviceFromCurrentList(id: string): Device {
     const device = this.getDeviceById(id);
     if (!device) throw new ProjectValidationError('Device not found.');
+    this.advanceTargetReplacementRevision(id);
     if(!this.suppression.add(device,this.getDevices()))this.hiddenCurrentDeviceIds.add(id);
     return clone(device);
   }
@@ -355,6 +376,7 @@ export class SiteProjectDatabase {
     if (this.session.mode !== 'PROJECT') throw new ProjectValidationError('Remove from Project is available only for a saved Project session.');
     const index = this.session.project.devices.findIndex(device => device.id === id);
     if (index < 0) throw new ProjectValidationError('Device not found.');
+    this.advanceTargetReplacementRevision(id);
     const [device] = this.session.project.devices.splice(index, 1);
     this.appendHistory({ type:'DEVICE_REMOVED', title:'Removed from Project', summary:'Technician explicitly removed this device from Project membership.', deviceId:device.id, details:{ operation:'REMOVE_FROM_PROJECT', identity:{ macAddress:device.anchor.macAddress,onvifEndpointUuid:device.anchor.onvifEndpointUuid,serialNumber:device.anchor.serialNumber } } });
     this.hiddenCurrentDeviceIds.delete(id); this.currentOnlyDeviceIds.delete(id);

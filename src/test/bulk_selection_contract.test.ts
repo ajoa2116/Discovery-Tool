@@ -10,8 +10,8 @@ const app=read('App.tsx'),actions=read('components/SelectedDeviceActions.tsx');
 const network=read('components/BulkReIpModal.tsx'),configuration=read('components/BulkDeviceConfigurationModal.tsx');
 test('selection is owner-bound and ambiguous/missing IDs are excluded',()=>{
  assert.ok(app.includes('selection.owner===locationProjectOwner'));
- assert.ok(app.includes('count===1'));
- assert.ok(app.includes('availableSelectionIds.has(id)'));
+ assert.ok(app.includes('idCounts.get(device.id)===1'));
+ assert.ok(app.includes('availableSelections.get(id)===stamp'));
 });
 test('filter-hidden selections are retained and disclosed',()=>{
  assert.ok(app.includes('toggleVisibleSelection(current, new Set(filteredDevices.map(device => device.id)))'));

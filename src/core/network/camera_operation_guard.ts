@@ -56,6 +56,31 @@ export function uniqueCameraIds(ids:unknown,minimum=2):string[] {
   need(ids.every(id=>typeof id==='string'&&id.trim().length>0&&id.length<=256),'SELECTION_INVALID');
   const unique=[...new Set(ids as string[])];need(unique.length>=minimum,'SELECTION_REQUIRED');return unique;
 }
+type CameraCredential = {username:string;password:string};
+const readChecks = new WeakMap<CameraCredential,()=>void>();
+
+export function bindCameraReadCredential(credential:CameraCredential,check:()=>void):CameraCredential {
+  const bound=Object.freeze({username:credential.username,password:credential.password});
+  readChecks.set(bound,check);
+  return bound;
+}
+
+export function checkCameraReadCredential(credential:CameraCredential):void {
+  readChecks.get(credential)?.();
+}
+
+export function assertCameraReadStamp(store: {getCameraReadStamp(id:string):string|undefined}, id:string, expected:unknown):string {
+  const stamp=store.getCameraReadStamp(id);
+  need(stamp && (expected===undefined || stamp===expected),'TARGET_CHANGED');
+  return stamp;
+}
+
+export function captureCameraReadSelection(store: {getCameraReadStamp(id:string):string|undefined}, ids:readonly string[], expected:unknown):string[] {
+  need(expected===undefined || (Array.isArray(expected) && expected.length===ids.length &&
+    expected.every(stamp=>typeof stamp==='string' && /^[a-f0-9]{64}$/.test(stamp))), 'SELECTION_INVALID');
+  return ids.map((id,index)=>assertCameraReadStamp(store,id,Array.isArray(expected)?expected[index]??null:undefined));
+}
+
 export interface CameraPlanBinding {
   readonly owner:symbol;readonly projectId:string;readonly mode:string;readonly target:Readonly<ReturnType<typeof target>>;
   readonly provider:string;readonly operation:string;readonly credentialId:string;readonly proposal:unknown;

@@ -776,3 +776,25 @@ Paths relative to C:/Users/Omar/Documents/Discovery-Tool/. Current byte measurem
 | src/test/bulk_selection_contract.test.ts | APP-014 changed | 5480 | 4a6a03397f28aac3f2b87d8d24864d57021788efb6f47d794bb034999bc94298 |
 
 Final read-only verification: all 21 current source/test byte sizes and SHA-256 hashes match the APP-014 inventory (0 mismatches). Branch/HEAD remain codex/post-field-corrections-1 / 9d9bf9708a5bed2173a1b1bfb0143aee3acbcf0c; index empty; cumulative status exactly 19 tracked modifications and four approved untracked files. The first post-record Git whitespace check reported this task's added blank line at TASK_RESULTS.md EOF; this explained formatting issue was corrected within the approved tracker scope. The subsequent standalone diff --check result is reported in chat; no test/compiler execution or independent PASS is inferred.
+
+## APP-014 Stale-Target Read Corrections
+
+- User approval is the request “CCTV Discovery Tool — APP-014 Stale-Target Read Corrections”. Branch codex/post-field-corrections-1 and baseline a93c3389ea6991d8266fd39e2f0e91b32a0afb12 were verified with a clean index and working tree before edits.
+- **REVIEW_REQUIRED.** The UI binds selected rows to server-issued session, identity, endpoint and revision snapshots. Both bulk planners check the full selection before the first credentialed read and retain the original snapshots for each item and retry. Single network reads validate again after vault resolution and before transport. Built-in ONVIF requests and vendor authentication retries check the same bound read context before transmission.
+- Focused source tests use deferred credential resolution and recording transports/providers for stale selections, confirmed replacement, changes during a prior bulk item, project switches, endpoint changes and cancellation. They assert zero transmissions to invalidated targets. These tests were prepared only.
+- Local Git and source checks only. No exact-path compile-only authorization was established for this task. No compiler, tests, production application, or camera operations were run. Fresh review and runtime evidence remain pending. Camera write denial, vendor request allowlists, Phase 18C.7T restrictions, all unresolved caller obligations and the prior medium-severity findings remain in force.
+
+
+## APP-014 ONVIF Address-Ambiguity Correction
+
+- **REVIEW_REQUIRED.** Approved by the user request “CCTV Discovery Tool — APP-014 ONVIF Address-Ambiguity Correction”. Verified codex/post-field-corrections-1 at a93c3389ea6991d8266fd39e2f0e91b32a0afb12 with an empty index and 19 retained unstaged modifications.
+- The network service now rechecks the current destination's same-IP peers, collision status, and original duplicate-remediation authorization alongside the existing session, stamp, endpoint, and cancellation checks at each ONVIF send. A new peer or newly reported collision denies before fetch. An existing isolated-duplicate grant still consumes one use per read and revocation takes effect before the next ambiguous transmission.
+- Prepared four recording-fetch cases: new peer, collision-only change with the same stamp, existing isolated-duplicate use accounting, and revocation between requests. The two new-ambiguity cases require exactly one authenticated interfaces request and zero gateway requests. Tests and compiler were not run. No exact-path compiler authorization was established and no application, network, or camera operations were performed.
+- Source trace and git diff --check passed. Git reported a TASKS.md line-ending normalization notice. The prior 15 modified files outside this correction's four paths match their preflight hashes. Phase 18C.7T, the 29 caller obligations, the false authority flags, and camera write denial remain in force. Independent review and runtime validation remain pending.
+
+
+## APP-014 GitHub checkpoint sync
+
+The user request “CCTV Discovery Tool — APP-014 GitHub Checkpoint Sync” authorizes staging the 19 existing tracked modifications, creating one checkpoint commit, and pushing normally to origin/codex/post-field-corrections-1. APP-014 remains **REVIEW_REQUIRED**. The focused regressions were prepared and remain unexecuted. Independent correction review, compile-only validation, and confined runtime validation remain pending.
+
+Open findings from the independent review include endpoint A-to-B-to-A replay, cancellation ownership, late single-camera modal responses, Apply route-to-plan matching, project ownership of denied-attempt history, and vendor destination and credential trust. Phase 18C.7T remains incomplete, the authoritative backend baseline remains 825 files with a 64-file ceiling, and all 29 caller obligations remain open. All ten authority flags remain false as listed in AGENTS.md. Camera writes remain denied.

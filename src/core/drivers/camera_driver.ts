@@ -1,4 +1,4 @@
-import { denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
+import { checkCameraReadCredential, denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
 import { assessAuthenticatedIdentity } from '../../shared/identity_enrichment.ts';
 import { canonicalMac } from '../../shared/identity_policy.ts';
 import { Device } from '../../types/index.ts';
@@ -46,12 +46,14 @@ export class BoundedFetchTransport implements DriverHttpTransport {
     const url=new URL(request.url.href),href=url.href,signal=request.signal,timeoutMs=request.timeoutMs;
     const method=request.method,body=request.body,headers=request.headers;
     requireVendorRead(url,method,body,headers);
-    const credential=Object.freeze({username:request.credential.username,password:request.credential.password});
+    const sourceCredential=request.credential;
+    const credential=Object.freeze({username:sourceCredential.username,password:sourceCredential.password});
     if(signal?.aborted)throw new CameraDriverError('Vendor request cancelled.','CANCELLED');
     const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(()=>controller.abort(),timeoutMs);
     signal?.addEventListener('abort',abort,{once:true});
     const transmit=async(authorization?:string)=>{
       requireVendorRead(new URL(href),'GET',undefined);
+      checkCameraReadCredential(sourceCredential);
       if(signal?.aborted||controller.signal.aborted)throw new CameraDriverError('Vendor read cancelled or timed out.',signal?.aborted?'CANCELLED':'TIMEOUT');
       const response=await this.fetchRead(href,{method:'GET',headers:authorization?{Authorization:authorization}:undefined,redirect:'manual',signal:controller.signal});
       if(response.status>=300&&response.status<400)throw new CameraDriverError('Vendor read redirects are denied.','REDIRECT_DENIED');
@@ -113,6 +115,7 @@ export abstract class HttpCameraVendorDriver implements CameraVendorDriver {
   protected async change(_device:Device,_credential:{username:string;password:string},_path:string,_method:'GET'|'PUT'|'POST'='GET',_body?:string,_signal?:AbortSignal,_headers:Record<string,string>={}):Promise<string>{return denyUnverifiedCameraWrite();}
   protected async request(device:Device,credential:{username:string;password:string},path:string,method:'GET'|'PUT'|'POST'='GET',body?:string,signal?:AbortSignal,headers:Record<string,string>={}){
     const url=this.url(device,path);requireVendorRead(url,method,body,headers);
+    checkCameraReadCredential(credential);
     const response=await this.transport.request({url,method,body,signal,timeoutMs:this.timeoutMs,credential,headers});
     if(response.status===401||response.status===403)throw new CameraDriverError('Camera authentication failed.','AUTHENTICATION_FAILED');
     if(response.status===404||response.status===405||response.status===501)throw new CameraDriverError('The vendor endpoint does not support this operation.','UNSUPPORTED');

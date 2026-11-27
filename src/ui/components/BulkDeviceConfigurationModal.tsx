@@ -40,7 +40,7 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
   const ids=[...new Set(devices.map(d=>d.id))];
   if(ids.length<2||ids.length!==devices.length)throw Error('Select at least two unique current devices.');
   const proposal=operation==='DEVICE_NAME'?{deviceName}:operation==='NTP'?{ntp:{fromDhcp,servers:servers.split(',').map(x=>x.trim()).filter(Boolean)}}:operation==='TIME_ZONE'?{timeZone}:{};
-  const result=await api('/api/bulk/configuration/plan',{deviceIds:ids,operation,proposal});
+  const result=await api('/api/bulk/configuration/plan',{deviceIds:ids,targetStamps:devices.map(device=>device.cameraReadStamp),operation,proposal});
   if(current())setPlan(result);
  });
  const apply=()=>run(async current=>{

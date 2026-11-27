@@ -44,7 +44,7 @@ export const BulkReIpModal:React.FC<Props>=({isOpen,onClose,selectedDevices,onPr
     setConfirmed(false);
     const ids=[...new Set(selectedDevices.map(d=>d.id))];
     if(ids.length<2||ids.length!==selectedDevices.length)throw Error('Select at least two unique current devices.');
-    const next=await api('/api/bulk/network/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceIds:ids,startIp,prefixLength:prefix,gateway:gateway||undefined,dhcp,manualTargets:overrides})});
+    const next=await api('/api/bulk/network/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deviceIds:ids,targetStamps:selectedDevices.map(device=>device.cameraReadStamp),startIp,prefixLength:prefix,gateway:gateway||undefined,dhcp,manualTargets:overrides})});
     if(current()){setPlan(next);setManualTargets({})}
   });
   const apply=()=>perform(async current=>{

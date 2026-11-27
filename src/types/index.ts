@@ -219,6 +219,8 @@ export interface IdentityConflict {
 }
 
 export interface Device {
+  /** Transient server snapshot for checking camera read targets. */
+  cameraReadStamp?: string;
   evidenceProvenance?: import('../shared/evidence_provenance.ts').EvidenceProvenance;
   id: string;                   // Derived from MAC/Serial anchor
   anchor: DevicePhysicalAnchor;

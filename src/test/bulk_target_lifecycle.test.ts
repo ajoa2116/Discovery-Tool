@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {HikvisionIsapiDriver} from '../core/drivers/hikvision.ts';
@@ -5,7 +6,7 @@ import {DahuaDriver} from '../core/drivers/dahua.ts';
 import {HanwhaSunapiDriver} from '../core/drivers/hanwha.ts';
 import {AxisDriver} from '../core/drivers/axis.ts';
 import {OnvifDeviceConfigurationProvider,CameraConfigurationService} from '../core/network/camera_configuration_service.ts';
-import {OnvifCameraConfigurationTransport,TargetedCameraReverifier} from '../core/network/camera_network_service.ts';
+import {CameraNetworkConfigurationService,OnvifCameraConfigurationTransport,TargetedCameraReverifier} from '../core/network/camera_network_service.ts';
 import type {NetworkPreview} from '../core/network/camera_network_service.ts';
 import {BulkNetworkConfigurationService} from '../core/engine/bulk_reip.ts';
 import type {Device} from '../types/index.ts';
@@ -144,15 +145,19 @@ test('direct network transport write denies before HTTP',async()=>{
  await assert.rejects(transport.apply(device(),new URL('http://192.0.2.10/onvif'),{username:'synthetic',password:'synthetic'},{ipAddress:'192.0.2.20',prefixLength:24},'synthetic'),denial);assert.equal(calls,0);
 });
 function serviceFixture(){
- let owner=Symbol(),release:(value:{username:string;password:string})=>void=()=>{};
+ let owner=Symbol(),generation=0,revision=1,release:(value:{username:string;password:string})=>void=()=>{};
  const devices=[device()];
- const db={getDevices:()=>devices,getDeviceById:(id:string)=>devices.find(d=>d.id===id),getSession:()=>({mode:'PROJECT',project:{id:'project-a'}}),getSessionGeneration:()=>owner,getTargetReplacementRevision:()=>1,upsertDevice:()=>{},getCollisions:()=>[],recordConfigurationHistory:()=>{}};
+ const db={getDevices:()=>devices,getDeviceById:(id:string)=>devices.find(d=>d.id===id),getSession:()=>({mode:'PROJECT',project:{id:'project-a'}}),getSessionGeneration:()=>owner,getTargetReplacementRevision:()=>revision,getCameraReadStamp:(id:string)=>{
+  const target=devices.find(d=>d.id===id);
+  if(!target)return undefined;
+  return createHash('sha256').update(JSON.stringify([generation,revision,target.anchor,target.network])).digest('hex');
+ },upsertDevice:()=>{},getCollisions:()=>[],recordConfigurationHistory:()=>{}};
  const vault={hasCredential:()=>true,getCredential:()=>({label:'synthetic'}),getAssociation:()=> 'credential',
   resolveCredentialMaterial:()=>new Promise<{username:string;password:string}>(r=>{release=r})};
  let writes=0;
  const providerToken=Object.freeze({});const provider={kind:'MOCK',writeBinding:()=>providerToken,inspect:async()=>({inspectionToken:providerToken,capabilities:[{operation:'NTP',state:'SUPPORTED',editable:true,detail:'synthetic'}],values:{}}),apply:async()=>{writes++},verify:async()=>true};
  const credential=()=>release({username:'synthetic',password:'synthetic'});
- return {devices,db,vault,provider,credential,changeOwner:()=>{owner=Symbol()},writes:()=>writes};
+ return {devices,db,vault,provider,credential,changeOwner:()=>{owner=Symbol();generation++},replace:()=>{revision++},writes:()=>writes};
 }
 test('preview rejects a token rotated between its snapshot and plan storage',async()=>{
  const f=serviceFixture(),original=(await f.provider.inspect()).inspectionToken;let token=original;
@@ -212,10 +217,11 @@ test('planning cancellation remains terminal when a provider ignores abort',asyn
 test('terminal retry creates a distinct denied plan and still requires confirmation',async()=>{
  const f=serviceFixture();f.vault.resolveCredentialMaterial=async()=>({username:'synthetic',password:'synthetic'});
  const svc=new CameraConfigurationService(f.db as never,f.vault as never,f.provider as never);
- const internal=svc as unknown as {bulk:Map<string,unknown>;bulkOwners:Map<string,symbol>;bulkProposals:Map<string,unknown>;auditBulk:()=>void};internal.auditBulk=()=>{};
+ const internal=svc as unknown as {bulk:Map<string,unknown>;bulkOwners:Map<string,symbol>;bulkProposals:Map<string,unknown>;bulkTargetStamps:Map<string,Map<string,string>>;auditBulk:()=>void};internal.auditBulk=()=>{};
  const proposal={ntp:{fromDhcp:true,servers:[]}},preview=await svc.preview('a','credential','NTP',proposal);
  internal.bulk.set('old',{batchId:'old',operation:'NTP',state:'PARTIAL_FAILURE',items:[{deviceId:'a',name:'a',state:'UNKNOWN',eligibility:'READY',errors:[],preview}],readyCount:1,blockedCount:0});
  internal.bulkOwners.set('old',f.db.getSessionGeneration());internal.bulkProposals.set('old',proposal);
+ internal.bulkTargetStamps.set('old',new Map([['a',f.db.getCameraReadStamp('a')!]]));
  const next=await svc.retryBulk('old');assert.notEqual(next.batchId,'old');assert.notEqual(next.items[0].preview?.planId,preview.planId);
  assert.equal(next.state,'FAILED');assert.equal(next.readyCount,0);assert.equal(svc.getBulk('old')?.items[0].state,'UNKNOWN');
  await assert.rejects(svc.applyBulk(next.batchId,false),errorCode('CONFIRMATION_REQUIRED'));
@@ -286,3 +292,148 @@ for(const changed of ['MAC','address','provider'] as const){
   f.credential();await assert.rejects(applying,errorCode(changed==='provider'?'PLAN_CHANGED':'TARGET_CHANGED'));assert.equal(f.writes(),0);
  });
 }
+
+function staleReadFixture(){
+ const db=new SiteProjectDatabase('ISOLATED_TEST');
+ const a=device(),b=structuredClone(a);
+ b.id='b';b.anchor.macAddress='02:00:00:00:00:02';b.anchor.serialNumber='b';
+ b.network.ipAddress='192.0.2.11';b.network.xAddr='http://192.0.2.11/onvif';
+ db.getDevices().push(a,b);
+ const selected=db.getProject().devices.map(d=>d.cameraReadStamp!);
+ const entered=deferred<void>(),credential=deferred<{username:string;password:string}>();
+ const vault={hasCredential:()=>true,getAssociation:()=> 'saved',getCredential:()=>({label:'fixture'}),
+  resolveCredentialMaterial:()=>{entered.resolve();return credential.promise}};
+ const calls:string[]=[];
+ const transport={
+  async readCurrent(d:Device,endpoint:URL){calls.push(endpoint.href);return {interfaceToken:'eth0',ipAddress:d.network.ipAddress,prefixLength:24,dhcp:false}},
+  async apply(){throw Error('Write boundary reached')}
+ };
+ const network=new CameraNetworkConfigurationService(db,vault as never,transport);
+ const providerToken={};
+ const provider:CameraConfigurationProvider={kind:'MOCK',writeBinding:()=>providerToken,
+  async inspect(d){calls.push(d.network.xAddr!);return {inspectionToken:providerToken,
+   capabilities:[{operation:'NTP',state:'SUPPORTED',detail:'fixture',editable:true}],values:{}}},
+  async apply(){throw Error('Write boundary reached')},async verify(){return false}};
+ const configuration=new CameraConfigurationService(db,vault as never,provider);
+ const bulkNetwork=new BulkNetworkConfigurationService(db,vault as never,network);
+ Object.assign(configuration,{auditBulk:()=>{}});
+ Object.assign(bulkNetwork,{audit:()=>{}});
+ const replace=(id:string)=>{
+  const replacement=structuredClone(db.getDeviceById(id)!);
+  replacement.id='replacement';replacement.anchor.macAddress='02:00:00:00:00:03';
+  db.confirmProjectReplacement(id,replacement);
+ };
+ const release=()=>credential.resolve({username:'fixture',password:'fixture'});
+ // DHCP previews bypass address probing. All transport and vault calls use fixtures.
+ const buildNetwork=(targetStamps=selected)=>bulkNetwork.createPlan({
+  deviceIds:['a','b'],targetStamps,startIp:'',prefixLength:24,dhcp:true});
+ const buildConfiguration=(targetStamps=selected)=>configuration.createBulkPlan(
+  ['a','b'],{},'NTP',{ntp:{fromDhcp:true,servers:[]}},false,targetStamps);
+ return {db,selected,entered,release,calls,replace,network,buildNetwork,buildConfiguration};
+}
+for(const planner of ['buildNetwork','buildConfiguration'] as const){
+ test(planner+' rejects a stale second selection before reading either target',async()=>{
+  const f=staleReadFixture();f.replace('b');
+  await assert.rejects(f[planner](),errorCode('TARGET_CHANGED'));
+  assert.deepEqual(f.calls,[]);
+ });
+ test(planner+' keeps a later target bound while resolving an earlier credential',async()=>{
+  const f=staleReadFixture(),pending=f[planner]();
+  const result=pending.then(plan=>({plan}),error=>({error}));
+  await Promise.race([f.entered.promise,result.then(()=>{throw Error('Planning settled before vault resolution')})]);f.replace('b');f.release();
+  const observed=await result;
+  if('plan' in observed)assert.ok(observed.plan.items.find(item=>item.deviceId==='b')?.errors.includes('TARGET_CHANGED'));
+  else assert.ok(errorCode('TARGET_CHANGED')(observed.error));
+  assert.deepEqual(f.calls,['http://192.0.2.10/onvif']);
+ });
+}
+for(const change of ['replacement','project switch','endpoint change','cancellation'] as const){
+ test('network read denies '+change+' during credential resolution with zero transmissions',async()=>{
+  const f=staleReadFixture(),controller=new AbortController();
+  const pending=f.network.readCurrent('a','saved',controller.signal,f.selected[0]);
+  const rejected=assert.rejects(pending,errorCode(change==='project switch'?'PROJECT_CHANGED':change==='cancellation'?'CANCELLED':'TARGET_CHANGED'));
+  await Promise.race([f.entered.promise,rejected.then(()=>{throw Error('Read settled before vault resolution')})]);
+  if(change==='replacement')f.replace('a');
+  if(change==='project switch')f.db.startQuickWork();
+  if(change==='endpoint change')f.db.getDeviceById('a')!.network.xAddr='http://192.0.2.10/different';
+  if(change==='cancellation')controller.abort();
+  f.release();await rejected;
+  assert.deepEqual(f.calls,[]);
+ });
+}
+
+const interfaceReadReply='<s:Envelope><NetworkInterfaces token="eth0"><Address>192.0.2.10</Address><PrefixLength>24</PrefixLength></NetworkInterfaces></s:Envelope>';
+const gatewayReadReply='<s:Envelope><IPv4Address>192.0.2.1</IPv4Address></s:Envelope>';
+
+function recordingOnvifRead(afterInterfaces:()=>void=()=>{}){
+ const db=new SiteProjectDatabase('ISOLATED_TEST');
+ const selected=device();
+ db.getDevices().push(selected);
+ const transmissions:Array<{url:string;body:string}>=[];
+ const fetchRead:typeof fetch=async(url,options)=>{
+  const body=String(options?.body);
+  transmissions.push({url:String(url),body});
+  if(body.includes('<tds:GetNetworkInterfaces/>')){
+   const response=new Response(interfaceReadReply);
+   const readBody=response.text.bind(response);
+   response.text=async()=>{
+    const xml=await readBody();
+    afterInterfaces();
+    return xml;
+   };
+   return response;
+  }
+  return new Response(gatewayReadReply);
+ };
+ const vault={hasCredential:()=>true,resolveCredentialMaterial:async()=>({username:'synthetic',password:'synthetic'})};
+ const service=new CameraNetworkConfigurationService(db,vault as never,new OnvifCameraConfigurationTransport(1000,fetchRead));
+ return {db,selected,transmissions,service};
+}
+
+for(const change of ['same-IP peer','collision status'] as const){
+ test('ONVIF denies the gateway transmission after '+change+' changes with the same stamp',async()=>{
+  const fixture=recordingOnvifRead(()=>{
+   if(change==='same-IP peer'){
+    const peer=device();
+    peer.id='peer';peer.anchor.macAddress='02:00:00:00:00:02';peer.anchor.serialNumber='peer';
+    fixture.db.getDevices().push(peer);
+   }else{
+    fixture.selected.status='COLLISION';
+   }
+   assert.equal(fixture.db.getCameraReadStamp('a'),stamp);
+  });
+  const stamp=fixture.db.getCameraReadStamp('a');
+  assert.ok(stamp);
+  await assert.rejects(fixture.service.readCurrent('a','saved',undefined,stamp),errorCode('DUPLICATE_AMBIGUOUS'));
+  assert.equal(fixture.transmissions.length,1);
+  assert.equal(fixture.transmissions[0].url,'http://192.0.2.10/onvif');
+  assert.match(fixture.transmissions[0].body,/<tds:GetNetworkInterfaces\/>/);
+  assert.match(fixture.transmissions[0].body,/<wsse:Username>synthetic<\/wsse:Username>/);
+  assert.ok(fixture.transmissions.every(({body})=>!body.includes('<tds:GetNetworkDefaultGateway/>')));
+ });
+}
+
+test('existing isolated-duplicate authorization still counts one use per multi-request read',async()=>{
+ const {db,selected,transmissions,service}=recordingOnvifRead();
+ selected.status='COLLISION';
+ const peer=device();
+ peer.id='peer';peer.anchor.macAddress='02:00:00:00:00:02';peer.anchor.serialNumber='peer';peer.status='OFFLINE';
+ db.getDevices().push(peer);
+ service.authorizeIsolatedDuplicate('a');
+ for(let read=0;read<3;read++){
+  const current=await service.readCurrent('a','saved');
+  assert.equal(current.gateway,'192.0.2.1');
+ }
+ await assert.rejects(service.readCurrent('a','saved'),errorCode('DUPLICATE_AMBIGUOUS'));
+ assert.equal(transmissions.length,6);
+ assert.equal(transmissions.filter(({body})=>body.includes('<tds:GetNetworkDefaultGateway/>')).length,3);
+});
+
+test('revoking isolated-duplicate authorization stops the next ONVIF transmission',async()=>{
+ const fixture=recordingOnvifRead(()=>fixture.service.revokeDuplicateAuthorization('a'));
+ fixture.selected.status='COLLISION';
+ fixture.service.authorizeIsolatedDuplicate('a');
+ await assert.rejects(fixture.service.readCurrent('a','saved'),errorCode('DUPLICATE_AMBIGUOUS'));
+ assert.equal(fixture.transmissions.length,1);
+ assert.match(fixture.transmissions[0].body,/<tds:GetNetworkInterfaces\/>/);
+});

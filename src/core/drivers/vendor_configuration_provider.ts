@@ -1,4 +1,4 @@
-import { denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
+import { checkCameraReadCredential, denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
 import { canonicalMac } from '../../shared/identity_policy.ts';
 import { Device } from '../../types/index.ts';
 import { CameraCapability,CameraConfigurationOperation,CameraConfigurationProposal } from '../../shared/camera_configuration.ts';
@@ -29,6 +29,7 @@ export class VendorCameraConfigurationProvider implements CameraConfigurationPro
     const selection=this.resolver.resolve(device);
     if(!selection.driver)return{inspectionToken:inspection,capabilities:operations.map(operation=>({operation,state:'UNSUPPORTED' as const,detail:'Vendor support not available.',editable:false})),values:{},providers:Object.fromEntries(operations.map(o=>[o,selection.provider]))};
     try {
+      checkCameraReadCredential(credential);
       const result=await selection.driver.inspect(device,credential,signal);
       if(signal?.aborted)throw new CameraConfigurationError('Inspection cancelled.','CANCELLED');
       if(this.inspections.get(device.id)!==inspection)throw new CameraConfigurationError('Provider inspection was superseded.','PROVIDER_CHANGED');
@@ -77,6 +78,7 @@ export class PreferredCameraConfigurationProvider implements CameraConfiguration
     const providers:Record<string,string>=Object.fromEntries(operations.map(o=>[o,'ONVIF']));
     let fallback:Observation|undefined;
     const needs=primary.capabilities.some(c=>c.state==='UNSUPPORTED'||c.state==='VENDOR_NATIVE_REQUIRED'||c.state==='UNKNOWN');
+    if(needs){checkCameraReadCredential(credential);}
     if(needs)try{fallback=await this.vendor.inspect(device,credential,signal)}
     catch(error){
       if(['IDENTITY_CONFLICT','INSUFFICIENT_IDENTITY','PROVIDER_CHANGED','CANCELLED'].includes((error as CameraConfigurationError).code))throw error;

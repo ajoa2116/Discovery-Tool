@@ -173,28 +173,33 @@ export default function App() {
   const resetFilters=()=>{setStatusFilter('ALL');setDeviceTypeFilter('ALL');setManufacturerFilter('');setConfiguredFilter('ALL');setReportFilter('ALL');setProjectFilter('ALL');};
 
   // Selected devices for bulk operations (Section 39)
-  const [selection,setSelection]=useState<{owner:typeof locationProjectOwner;ids:Set<string>}>(()=>({owner:locationProjectOwner,ids:new Set()}));
+  const [selection,setSelection]=useState<{owner:typeof locationProjectOwner;ids:Map<string,string>}>(()=>({owner:locationProjectOwner,ids:new Map()}));
   const [staleSelectionNotice,setStaleSelectionNotice]=useState(0);
   const idCounts=new Map<string,number>();
   for(const device of project?.devices||[])if(typeof device.id==='string'&&device.id.trim())idCounts.set(device.id,(idCounts.get(device.id)||0)+1);
-  const availableSelectionIds=new Set([...idCounts].filter(([,count])=>count===1).map(([id])=>id));
+  const availableSelections=new Map((project?.devices||[]).flatMap(device=>
+    idCounts.get(device.id)===1&&device.cameraReadStamp?[[device.id,device.cameraReadStamp] as const]:[]));
+  const isCurrentSelection=([id,stamp]:[string,string])=>availableSelections.get(id)===stamp;
   const selectionOwned=selection.owner===locationProjectOwner&&selection.owner===locationProjectOwnerRef.current;
-  const selectedDeviceIds=new Set(selectionOwned?[...selection.ids].filter(id=>availableSelectionIds.has(id)):[]);
-  const staleSelectionCount=selectionOwned?[...selection.ids].filter(id=>!availableSelectionIds.has(id)).length:selection.ids.size;
+  const selectedDeviceIds=new Set(selectionOwned?[...selection.ids].filter(isCurrentSelection).map(([id])=>id):[]);
+  const staleSelectionCount=selectionOwned?[...selection.ids].filter(entry=>!isCurrentSelection(entry)).length:selection.ids.size;
   const setSelectedDeviceIds=(update:Set<string>|((current:Set<string>)=>Set<string>))=>{
     const owner=locationProjectOwner;
     if(owner!==locationProjectOwnerRef.current)return;
     setSelection(current=>{
       if(owner!==locationProjectOwnerRef.current)return current;
-      const base=current.owner===owner?new Set([...current.ids].filter(id=>availableSelectionIds.has(id))):new Set<string>();
+      const base=current.owner===owner?new Set([...current.ids].filter(isCurrentSelection).map(([id])=>id)):new Set<string>();
       const next=typeof update==='function'?update(base):update;
-      return {owner,ids:new Set([...next].filter(id=>availableSelectionIds.has(id)))};
+      return {owner,ids:new Map([...next].flatMap(id=>{
+        const stamp=availableSelections.get(id);
+        return stamp?[[id,stamp] as const]:[];
+      }))};
     });setStaleSelectionNotice(0);
   };
   useEffect(()=>{
     const owner=locationProjectOwner;
     setSelection(current=>{
-      const next=current.owner===owner?new Set([...current.ids].filter(id=>availableSelectionIds.has(id))):new Set<string>();
+      const next=current.owner===owner?new Map([...current.ids].filter(isCurrentSelection)):new Map<string,string>();
       if(current.owner===owner&&next.size===current.ids.size)return current;
       return {owner,ids:next};
     });
