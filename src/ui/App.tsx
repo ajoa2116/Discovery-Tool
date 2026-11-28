@@ -1,4 +1,5 @@
 import { isMetadataWriteContext, MetadataWriteConflictError } from '../shared/metadata_write_context.ts';
+import { cameraModalTargetKey } from '../shared/camera_configuration.ts';
 import { toggleVisibleSelection } from '../shared/device_selection.ts';
 import {SelectedDeviceActions} from './components/SelectedDeviceActions.tsx';
 import { isActiveCollision } from '../shared/collision_state.ts';
@@ -215,7 +216,23 @@ export default function App() {
   const [isBulkDeviceConfigOpen, setIsBulkDeviceConfigOpen] = useState(false);
   const [isSiteSurveyModalOpen, setIsSiteSurveyModalOpen] = useState(false);
 
-  const [selectedDeviceForConfig, setSelectedDeviceForConfig] = useState<Device | null>(null);
+  const [networkDialog,setNetworkDialog] = useState<{
+    deviceId:string; targetKey:string; owner:typeof locationProjectOwner; lifetime:number;
+  }|null>(null);
+  const networkDialogLifetime=useRef(0);
+  const openNetworkConfiguration=(device:Device)=>{
+    if(locationProjectOwner!==locationProjectOwnerRef.current)return;
+    setNetworkDialog({deviceId:device.id,targetKey:cameraModalTargetKey('',[device]),
+      owner:locationProjectOwner,lifetime:++networkDialogLifetime.current});
+  };
+  const networkDialogMatches=networkDialog&&networkDialog.owner===locationProjectOwner&&
+    networkDialog.owner===locationProjectOwnerRef.current&&project?.id===networkDialog.owner.projectId
+    ? project?.devices.filter(device=>device.id===networkDialog.deviceId)??[] : [];
+  const networkDialogDevice=networkDialogMatches.length===1&&networkDialog&&
+    cameraModalTargetKey('',networkDialogMatches)===networkDialog.targetKey ? networkDialogMatches[0] : null;
+  useEffect(()=>{
+    if(networkDialog&&!networkDialogDevice)setNetworkDialog(current=>current===networkDialog?null:current);
+  },[networkDialog,networkDialogDevice]);
   const [selectedDeviceForBrowser, setSelectedDeviceForBrowser] = useState<Device | null>(null);
   const [selectedDeviceForInspector, setSelectedDeviceForInspector] = useState<Device | null>(null);
   const [diagnosticsFocus,setDiagnosticsFocus]=useState(0);
@@ -977,7 +994,7 @@ export default function App() {
           onUpdateDeviceName={handleUpdateDeviceName}
           onUpdateDeviceNotes={handleUpdateDeviceNotes}
           onOpenDuplicateAssistant={handleOpenDuplicateAssistant}
-          onConfigureDevice={(dev) => setSelectedDeviceForConfig(dev)}
+          onConfigureDevice={openNetworkConfiguration}
           onInspectDevice={(dev) => setSelectedDeviceForInspector(dev)}
           onOpenBrowser={handleOpenBrowser}
           onDiagnose={(dev) => handleDiagnose([dev]).catch(error => window.alert(error.message))}
@@ -1021,7 +1038,7 @@ export default function App() {
         diagnostic={selectedDeviceForInspector?diagnosticPresentation(project?.devices.find(d=>d.id===selectedDeviceForInspector.id)||selectedDeviceForInspector,taskSnapshot,diagnosticRequests[selectedDeviceForInspector.id]):undefined}
         onOpenConfigureModal={(dev) => {
           setSelectedDeviceForInspector(null);
-          setSelectedDeviceForConfig(dev);
+          openNetworkConfiguration(dev);
         }}
         onOpenBrowserModal={(dev) => {
           setSelectedDeviceForBrowser(dev);
@@ -1090,7 +1107,7 @@ export default function App() {
         devices={project?.devices||[]} collisions={project?.collisions||[]}
         onDuplicate={handleOpenDuplicateAssistant}
         onInspect={device=>{setSelectedDeviceForBrowser(null);setSelectedDeviceForInspector(device);}}
-        onConfigure={device=>{setSelectedDeviceForBrowser(null);setSelectedDeviceForInspector(null);setSelectedDeviceForConfig(device);}}
+        onConfigure={device=>{setSelectedDeviceForBrowser(null);setSelectedDeviceForInspector(null);openNetworkConfiguration(device);}}
       />}
       {/* Section 13.1: Legacy Hardware Manual Onboarding */}
       <LegacyOnboardModal
@@ -1100,11 +1117,13 @@ export default function App() {
       />
 
       {/* Device Configuration & ONVIF Studio */}
-      <NetworkConfigModal
-        isOpen={selectedDeviceForConfig !== null}
-        onClose={() => setSelectedDeviceForConfig(null)}
-        device={selectedDeviceForConfig}
-      />
+      {networkDialog&&networkDialogDevice&&<NetworkConfigModal
+        key={networkDialog.lifetime}
+        isOpen
+        isOwnerCurrent={()=>networkDialog.owner===locationProjectOwnerRef.current}
+        onClose={()=>setNetworkDialog(current=>current===networkDialog?null:current)}
+        device={networkDialogDevice}
+      />}
       {isBulkDeviceConfigOpen && <BulkDeviceConfigurationModal projectKey={JSON.stringify(locationProjectOwner)} isOpen onClose={() => setIsBulkDeviceConfigOpen(false)} devices={selectedDevicesList} onChanged={fetchData} />}
     </div>
   );

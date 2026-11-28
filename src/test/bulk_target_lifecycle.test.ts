@@ -1,4 +1,8 @@
 import {createHash} from 'node:crypto';
+import {EventEmitter} from 'node:events';
+import {ConnectService} from '../core/connect/connect_service.ts';
+import {InMemoryCredentialStore,OSCredentialVault} from '../core/storage/vault.ts';
+import {CameraRequestLifetimes} from '../server/camera_request_lifetime.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {HikvisionIsapiDriver} from '../core/drivers/hikvision.ts';
@@ -12,13 +16,21 @@ import {BulkNetworkConfigurationService} from '../core/engine/bulk_reip.ts';
 import type {Device} from '../types/index.ts';
 import {BoundedFetchTransport,CameraDriverResolver} from '../core/drivers/camera_driver.ts';
 import type {DriverHttpRequest} from '../core/drivers/camera_driver.ts';
+import {appStateDb} from '../core/storage/app_db.ts';
 import {SiteProjectDatabase} from '../core/storage/project_db.ts';
-import {CameraOperationGuard} from '../core/network/camera_operation_guard.ts';
+import {CameraOperationGuard,bindCameraReadCredential} from '../core/network/camera_operation_guard.ts';
 import {VendorCameraConfigurationProvider,PreferredCameraConfigurationProvider} from '../core/drivers/vendor_configuration_provider.ts';
 import type {CameraConfigurationProvider} from '../core/network/camera_configuration_service.ts';
 const errorCode=(value:string)=>(e:unknown)=>Boolean(e&&typeof e==='object'&&'code'in e&&e.code===value);
 // Prepared only. Dependency top levels still require separate execution/confinement review.
-const readRequest=(path='/ISAPI/System/deviceInfo'):DriverHttpRequest=>({url:new URL('http://192.0.2.10'+path),method:'GET',credential:{username:'synthetic',password:'synthetic'},timeoutMs:1000});
+const bindVendorFixture=()=>bindCameraReadCredential({username:'synthetic',password:'synthetic'},()=>{},
+ {origin:'https://192.0.2.10',check:()=>{}});
+const readRequest=(path='/ISAPI/System/deviceInfo'):DriverHttpRequest=>({url:new URL('https://192.0.2.10'+path),method:'GET',credential:bindVendorFixture(),timeoutMs:1000});
+function vendorFixtureDevice(){
+ const target=device();
+ target.network={...target.network,port:443,xAddr:'https://192.0.2.10/onvif'};
+ return target;
+}
 for(const path of [
  '/ISAPI/System/deviceInfo','/cgi-bin/magicBox.cgi?action=getSystemInfo',
  '/stw-cgi/system.cgi?msubmenu=deviceinfo&action=view','/axis-cgi/param.cgi?action=list&group=root.Network,root.Time',
@@ -53,7 +65,7 @@ for(const challenge of ['Basic realm="synthetic"','Digest realm="synthetic", non
   const request=readRequest(),original=request.url.href,calls:Array<{url:string;init:RequestInit|undefined}>=[];
   const transport=new BoundedFetchTransport((async(url,init)=>{
    calls.push({url:String(url),init});
-   if(calls.length===1){request.url.pathname='/axis-cgi/restart.cgi';request.method='POST';request.headers={'X-HTTP-Method-Override':'PUT'};request.credential.username='replaced';return new Response('',{status:401,headers:{'www-authenticate':challenge}})}
+   if(calls.length===1){request.url.pathname='/axis-cgi/restart.cgi';request.method='POST';request.headers={'X-HTTP-Method-Override':'PUT'};request.credential={username:'replaced',password:'replaced'};return new Response('',{status:401,headers:{'www-authenticate':challenge}})}
    return new Response('read');
   }) as typeof fetch);
   assert.equal((await transport.request(request)).body,'read');assert.equal(calls.length,2);
@@ -110,9 +122,9 @@ test('overlapping vendor inspections reject the older returned observation',asyn
  const first=deferred<{identity:{manufacturer:string;serial:string;macAddress:string};values:{}}>(),second=deferred<{identity:{manufacturer:string;serial:string;macAddress:string};values:{}}>();let reads=0,writes=0;
  const driver={id:'HIKVISION_ISAPI' as const,label:'Hikvision',vendorTokens:['hikvision'],capabilities:()=>[{operation:'NTP' as const,state:'SUPPORTED' as const,detail:'synthetic'}],
   inspect:()=>++reads===1?first.promise:second.promise,apply:async()=>{writes++},verify:async()=>false};
- const provider=new VendorCameraConfigurationProvider(new CameraDriverResolver([driver])),credential={username:'synthetic',password:'synthetic'};
- const old=provider.inspect(device(),credential),oldRejected=assert.rejects(old,errorCode('PROVIDER_CHANGED'));
- const current=provider.inspect(device(),credential),result={identity:{manufacturer:'Hikvision',serial:'a',macAddress:'02:00:00:00:00:01'},values:{}};
+ const provider=new VendorCameraConfigurationProvider(new CameraDriverResolver([driver])),credential=bindVendorFixture();
+ const old=provider.inspect(vendorFixtureDevice(),credential),oldRejected=assert.rejects(old,errorCode('PROVIDER_CHANGED'));
+ const current=provider.inspect(vendorFixtureDevice(),credential),result={identity:{manufacturer:'Hikvision',serial:'a',macAddress:'02:00:00:00:00:01'},values:{}};
  second.resolve(result);const observation=await current;first.resolve(result);await oldRejected;
  assert.equal(provider.writeBinding('a','NTP'),observation.inspectionToken);assert.equal(writes,0);
 });
@@ -301,8 +313,10 @@ function staleReadFixture(){
  db.getDevices().push(a,b);
  const selected=db.getProject().devices.map(d=>d.cameraReadStamp!);
  const entered=deferred<void>(),credential=deferred<{username:string;password:string}>();
+ let vaultCalls=0;
+ const vaultSignals:Array<AbortSignal|undefined>=[];
  const vault={hasCredential:()=>true,getAssociation:()=> 'saved',getCredential:()=>({label:'fixture'}),
-  resolveCredentialMaterial:()=>{entered.resolve();return credential.promise}};
+  resolveCredentialMaterial:(_id:string,signal?:AbortSignal)=>{vaultCalls++;vaultSignals.push(signal);entered.resolve();return credential.promise}};
  const calls:string[]=[];
  const transport={
   async readCurrent(d:Device,endpoint:URL){calls.push(endpoint.href);return {interfaceToken:'eth0',ipAddress:d.network.ipAddress,prefixLength:24,dhcp:false}},
@@ -327,9 +341,11 @@ function staleReadFixture(){
  // DHCP previews bypass address probing. All transport and vault calls use fixtures.
  const buildNetwork=(targetStamps=selected)=>bulkNetwork.createPlan({
   deviceIds:['a','b'],targetStamps,startIp:'',prefixLength:24,dhcp:true});
- const buildConfiguration=(targetStamps=selected)=>configuration.createBulkPlan(
-  ['a','b'],{},'NTP',{ntp:{fromDhcp:true,servers:[]}},false,targetStamps);
- return {db,selected,entered,release,calls,replace,network,buildNetwork,buildConfiguration};
+ const buildConfiguration=(targetStamps=selected,signal?:AbortSignal)=>configuration.createBulkPlan(
+  ['a','b'],{},'NTP',{ntp:{fromDhcp:true,servers:[]}},false,targetStamps,signal);
+ const bulkBatchCount=()=> (configuration as unknown as {bulk:Map<string,unknown>}).bulk.size;
+ return {db,selected,entered,release,calls,vaultCalls:()=>vaultCalls,vaultSignals:()=>vaultSignals,
+  bulkBatchCount,replace,network,buildNetwork,buildConfiguration};
 }
 for(const planner of ['buildNetwork','buildConfiguration'] as const){
  test(planner+' rejects a stale second selection before reading either target',async()=>{
@@ -436,4 +452,392 @@ test('revoking isolated-duplicate authorization stops the next ONVIF transmissio
  await assert.rejects(fixture.service.readCurrent('a','saved'),errorCode('DUPLICATE_AMBIGUOUS'));
  assert.equal(fixture.transmissions.length,1);
  assert.match(fixture.transmissions[0].body,/<tds:GetNetworkInterfaces\/>/);
+});
+
+async function assertRestoredSelectionDenied(fixture:ReturnType<typeof staleReadFixture>){
+ // Let any mistakenly admitted read settle so a regression fails instead of hanging on the fixture.
+ fixture.release();
+ await assert.rejects(fixture.network.readCurrent('a','saved',undefined,fixture.selected[0]),errorCode('TARGET_CHANGED'));
+ await assert.rejects(fixture.buildNetwork(),errorCode('TARGET_CHANGED'));
+ await assert.rejects(fixture.buildConfiguration(),errorCode('TARGET_CHANGED'));
+ assert.equal(fixture.vaultCalls(),0);
+ assert.deepEqual(fixture.calls,[]);
+}
+
+test('runtime discovery endpoint A -> B -> A cannot restore a selection or read plan',async()=>{
+ const fixture=staleReadFixture();
+ const original=structuredClone(fixture.db.getDeviceById('a')!);
+ const revision=fixture.db.getTargetReplacementRevision('a');
+ const changed=structuredClone(original);
+ changed.network.xAddr='http://192.0.2.10/other-onvif';
+ fixture.db.upsertDevice(changed,'DEVICE_ADDED',true);
+ fixture.db.upsertDevice(original,'DEVICE_ADDED',true);
+ assert.equal(fixture.db.getDeviceById('a')?.network.xAddr,original.network.xAddr);
+ assert.ok(fixture.db.getTargetReplacementRevision('a')>=revision+2);
+ await assertRestoredSelectionDenied(fixture);
+});
+
+test('discovery identity A -> B -> A cannot restore a selection with the same MAC and endpoint',async()=>{
+ const fixture=staleReadFixture();
+ const original=structuredClone(fixture.db.getDeviceById('a')!);
+ const revision=fixture.db.getTargetReplacementRevision('a');
+ fixture.db.upsertDevice({...original,anchor:{...original.anchor,serialNumber:'other-serial'}},'DEVICE_ADDED',true);
+ fixture.db.upsertDevice(original,'DEVICE_ADDED',true);
+ assert.equal(fixture.db.getDeviceById('a')?.anchor.serialNumber,original.anchor.serialNumber);
+ assert.ok(fixture.db.getTargetReplacementRevision('a')>=revision+2);
+ await assertRestoredSelectionDenied(fixture);
+});
+
+test('reverification restoring an endpoint changed by discovery preserves invalidation',async()=>{
+ const fixture=staleReadFixture();
+ const original=structuredClone(fixture.db.getDevices());
+ const revision=fixture.db.getTargetReplacementRevision('a');
+ const changed=structuredClone(original[0]);
+ changed.network.ipAddress='192.0.2.20';
+ changed.network.xAddr='http://192.0.2.20/onvif';
+ fixture.db.upsertDevice(changed,'DEVICE_ADDED',true);
+ fixture.db.applyReverification(original,[],true,false);
+ assert.equal(fixture.db.getDeviceById('a')?.network.ipAddress,original[0].network.ipAddress);
+ assert.ok(fixture.db.getTargetReplacementRevision('a')>=revision+2);
+ assert.equal(fixture.db.getCameraReadStamp('b'),fixture.selected[1]);
+ await assertRestoredSelectionDenied(fixture);
+});
+
+test('endpoint changes and restoration during vault resolution prevent the first transmission',async()=>{
+ const fixture=staleReadFixture();
+ const original=structuredClone(fixture.db.getDevices());
+ const pending=fixture.network.readCurrent('a','saved',undefined,fixture.selected[0]);
+ const rejected=assert.rejects(pending,errorCode('TARGET_CHANGED'));
+ await Promise.race([fixture.entered.promise,rejected.then(()=>{throw Error('Read settled before vault resolution')})]);
+ const changed=structuredClone(original);
+ changed[0].network.xAddr='http://192.0.2.10/other-onvif';
+ fixture.db.applyReverification(changed,[],true,false);
+ fixture.db.applyReverification(original,[],true,false);
+ fixture.release();
+ await rejected;
+ assert.equal(fixture.vaultCalls(),1);
+ assert.deepEqual(fixture.calls,[]);
+});
+
+test('technician and observation metadata leave the target revision and selection intact',()=>{
+ const fixture=staleReadFixture();
+ const revision=fixture.db.getTargetReplacementRevision('a');
+ fixture.db.updateDeviceTechnicianFields('a',{name:'North camera',notes:'Technician note'});
+ const observed=structuredClone(fixture.db.getDeviceById('a')!);
+ observed.lastSeenAt='2026-11-27T12:00:00.000Z';
+ observed.anchor.firmwareVersion='fixture-version';
+ fixture.db.upsertDevice(observed,'DEVICE_ADDED',true);
+ fixture.db.applyReverification(structuredClone(fixture.db.getDevices()),[],false,false);
+ assert.equal(fixture.db.getTargetReplacementRevision('a'),revision);
+ assert.equal(fixture.db.getCameraReadStamp('a'),fixture.selected[0]);
+});
+
+class FixtureCameraResponse extends EventEmitter {
+ destroyed=false;
+ writableFinished=false;
+ disconnect(){this.destroyed=true;this.emit('close')}
+}
+
+test('settling an overlapping same-device request leaves the other controller registered',()=>{
+ const lifetimes=new CameraRequestLifetimes();
+ const firstResponse=new FixtureCameraResponse(),secondResponse=new FixtureCameraResponse();
+ const first=lifetimes.start(firstResponse,'a'),second=lifetimes.start(secondResponse,'a');
+ first.finish();
+ firstResponse.disconnect();
+ assert.equal(first.signal.aborted,false);
+ assert.equal(lifetimes.size,1);
+ secondResponse.disconnect();
+ assert.equal(second.signal.aborted,true);
+ second.finish();
+ assert.equal(lifetimes.size,0);
+});
+
+test('disconnect cancels only its own overlapping camera read before credentialed transmission',async()=>{
+ const f=staleReadFixture(),lifetimes=new CameraRequestLifetimes();
+ const firstResponse=new FixtureCameraResponse(),secondResponse=new FixtureCameraResponse();
+ const first=lifetimes.start(firstResponse,'a'),second=lifetimes.start(secondResponse,'a');
+ const firstRead=f.network.readCurrent('a','saved',first.signal,f.selected[0]);
+ const firstRejected=assert.rejects(firstRead,errorCode('CANCELLED'));
+ const secondRead=f.network.readCurrent('a','saved',second.signal,f.selected[0]);
+ assert.equal(f.vaultCalls(),2);
+ firstResponse.disconnect();
+ assert.equal(second.signal.aborted,false);
+ f.release();
+ await firstRejected;
+ await secondRead;
+ first.finish();second.finish();
+ assert.deepEqual(f.calls,['http://192.0.2.10/onvif']);
+ assert.deepEqual(f.vaultSignals(),[first.signal,second.signal]);
+});
+
+test('project switch during bulk credential resolution prevents all transmissions and batch creation',async()=>{
+ const f=staleReadFixture();
+ const pending=f.buildConfiguration(),rejected=assert.rejects(pending,errorCode('PROJECT_CHANGED'));
+ await Promise.race([f.entered.promise,rejected.then(()=>{throw Error('Planning settled before vault resolution')})]);
+ f.db.startQuickWork();
+ f.release();await rejected;
+ assert.equal(f.vaultCalls(),1);
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.bulkBatchCount(),0);
+});
+
+test('bulk planning with an already closed response denies before the vault or batch creation',async()=>{
+ const f=staleReadFixture(),lifetimes=new CameraRequestLifetimes(),response=new FixtureCameraResponse();
+ response.disconnect();
+ const request=lifetimes.start(response);
+ f.release();
+ await assert.rejects(f.buildConfiguration(undefined,request.signal),errorCode('CANCELLED'));
+ request.finish();
+ assert.equal(f.vaultCalls(),0);
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.bulkBatchCount(),0);
+});
+
+test('closing bulk planning propagates a dropped response before a batch ID exists',async()=>{
+ const f=staleReadFixture(),lifetimes=new CameraRequestLifetimes(),response=new FixtureCameraResponse();
+ const browserRequest=new AbortController();
+ browserRequest.signal.addEventListener('abort',()=>response.disconnect(),{once:true});
+ const request=lifetimes.start(response);
+ const pending=f.buildConfiguration(undefined,request.signal);
+ const rejected=assert.rejects(pending,errorCode('CANCELLED'));
+ await Promise.race([f.entered.promise,rejected.then(()=>{throw Error('Planning settled before vault resolution')})]);
+ browserRequest.abort();
+ assert.equal(request.signal.aborted,true);
+ assert.deepEqual(f.vaultSignals(),[request.signal]);
+ f.release();await rejected;
+ request.finish();
+ assert.equal(f.vaultCalls(),1);
+ assert.deepEqual(f.calls,[]);
+ assert.equal(f.bulkBatchCount(),0);
+});
+
+for(const challenge of ['Basic realm="synthetic"','Digest realm="synthetic", nonce="fixture", qop="auth"']){
+ test('bulk cancellation between '+challenge.split(' ')[0]+' challenge and retry prevents further transmissions',async()=>{
+  const f=staleReadFixture(),lifetimes=new CameraRequestLifetimes(),response=new FixtureCameraResponse();
+  const request=lifetimes.start(response);
+  f.db.upsertDevice(vendorFixtureDevice(),'DEVICE_ADDED',true);
+  const selected=f.db.getProject().devices.map(d=>d.cameraReadStamp!);
+  const binding={};
+  const transmissions:Array<{url:string;authorization:string|null}>=[];
+  const transport=new BoundedFetchTransport(async(url,options)=>{
+   transmissions.push({url:String(url),authorization:new Headers(options?.headers).get('Authorization')});
+   const challengeResponse=new Response('',{status:401,headers:{'www-authenticate':challenge}});
+   const readBody=challengeResponse.text.bind(challengeResponse);
+   challengeResponse.text=async()=>{
+    const body=await readBody();
+    response.disconnect();
+    return body;
+   };
+   return challengeResponse;
+  });
+  const vendor=new VendorCameraConfigurationProvider(new CameraDriverResolver([new HikvisionIsapiDriver(transport)]));
+  const vault={hasCredential:()=>true,getAssociation:()=> 'saved',getVendorReadBinding:()=>binding,
+   resolveCredentialMaterial:async(_id:string,signal?:AbortSignal)=>{
+    assert.equal(signal,request.signal);
+    return {username:'fixture',password:'fixture'};
+   }};
+  const service=new CameraConfigurationService(f.db,vault as never,vendor);
+  await assert.rejects(service.createBulkPlan(['a','b'],{},'NTP',{ntp:{fromDhcp:true,servers:[]}},false,selected,request.signal),errorCode('CANCELLED'));
+  request.finish();
+  assert.deepEqual(transmissions,[{url:'https://192.0.2.10/ISAPI/System/deviceInfo',authorization:null}]);
+ });
+}
+
+function applyOwnershipFixture(){
+ const db=new SiteProjectDatabase('ISOLATED_TEST');
+ const origin=db.createNewProject('Origin');
+ const a=device(),b=structuredClone(a);
+ b.id='b';b.anchor.macAddress='02:00:00:00:00:02';b.anchor.serialNumber='b';
+ b.network.ipAddress='192.0.2.11';b.network.xAddr='http://192.0.2.11/onvif';
+ db.upsertDevice(a);db.upsertDevice(b);
+ let vaultCalls=0,writes=0,holdCredential=false;
+ const entered=deferred<void>(),material=deferred<{username:string;password:string}>();
+ const credential={username:'fixture',password:'fixture'};
+ const vault={hasCredential:()=>true,getCredential:()=>({label:'fixture'}),async resolveCredentialMaterial(){
+  vaultCalls++;
+  if(!holdCredential)return credential;
+  entered.resolve();
+  return material.promise;
+ }};
+ const transport={
+  async readCurrent(d:Device){return {interfaceToken:'eth0',ipAddress:d.network.ipAddress,prefixLength:24,dhcp:true}},
+  async apply(){writes++;return {acknowledged:true}},
+ };
+ const token={};
+ const provider:CameraConfigurationProvider={kind:'MOCK',writeBinding:()=>token,async inspect(){
+  return {inspectionToken:token,capabilities:[{operation:'NTP',state:'SUPPORTED',detail:'fixture',editable:true}],values:{}};
+ },async apply(){writes++},async verify(){return false}};
+ const network=new CameraNetworkConfigurationService(db,vault as never,transport);
+ const configuration=new CameraConfigurationService(db,vault as never,provider);
+ const networkPlan=()=>network.preview('b','fixture',{ipAddress:'192.0.2.11',prefixLength:24,dhcp:true});
+ const configurationPlan=()=>configuration.preview('b','fixture','NTP',{ntp:{fromDhcp:true,servers:[]}});
+ return {db,a,b,origin,entered,network,configuration,networkPlan,configurationPlan,
+  hold:()=>{holdCredential=true},release:()=>material.resolve(credential),vaultCalls:()=>vaultCalls,writes:()=>writes};
+}
+
+for(const kind of ['network','configuration'] as const){
+ test(kind+' rejects a plan for B on the A route without consuming the plan',async t=>{
+  t.mock.method(appStateDb,'logAudit',()=>{});
+  const f=applyOwnershipFixture(),plan=await f[kind==='network'?'networkPlan':'configurationPlan']();
+  const service=f[kind],before=f.vaultCalls();
+  await assert.rejects(service.applyForDevice('a',plan.planId,true),errorCode('PLAN_DEVICE_MISMATCH'));
+  assert.equal(f.vaultCalls(),before);
+  assert.equal(f.writes(),0);
+  // Correctly routed reuse reaches the existing deny fence exactly once.
+  await assert.rejects(service.applyForDevice('b',plan.planId,true),denial);
+  assert.equal(f.vaultCalls(),before+1);
+  await assert.rejects(service.applyForDevice('b',plan.planId,true),errorCode('PREVIEW_REQUIRED'));
+  assert.equal(f.writes(),0);
+ });
+}
+
+for(const change of ['different project','reopened project','cancellation','target invalidation'] as const){
+ test('network Apply denies '+change+' during credential resolution with session-owned history only',async t=>{
+  const audit:Array<Parameters<typeof appStateDb.logAudit>[0]>=[];
+  t.mock.method(appStateDb,'logAudit',(entry:Parameters<typeof appStateDb.logAudit>[0])=>audit.push(entry));
+  const f=applyOwnershipFixture(),plan=await f.networkPlan();
+  const originalBundle=f.db.exportProjectJson();
+  f.hold();
+  const applying=f.network.applyForDevice('b',plan.planId,true);
+  const switched=change==='different project'||change==='reopened project';
+  const rejected=assert.rejects(applying,errorCode(switched?'PROJECT_CHANGED':
+   change==='cancellation'?'CLAIM_NOT_ACTIVE':'TARGET_CHANGED'));
+  await Promise.race([f.entered.promise,rejected.then(()=>{throw Error('Apply settled before vault resolution')})]);
+  if(change==='different project'){
+   f.db.createNewProject('Other');
+   f.db.upsertDevice(structuredClone(f.b));
+  }
+  if(change==='reopened project'){
+   f.db.importProjectJson(originalBundle);
+   assert.equal(f.db.getProject().id,f.origin.id);
+  }
+  if(change==='cancellation')assert.equal(f.network.cancel('b'),true);
+  if(change==='target invalidation'){
+   const changed=structuredClone(f.db.getDeviceById('b')!);
+   changed.network.xAddr='http://192.0.2.11/changed';
+   f.db.upsertDevice(changed,'DEVICE_ADDED',true);
+  }
+  const before=f.db.getProject().auditLogs;
+  f.release();
+  await rejected;
+  const after=f.db.getProject().auditLogs;
+  if(switched){
+   assert.deepEqual(after,before);
+   assert.equal(f.network.state('b'),'IDLE');
+   assert.equal(f.network.hasActiveOperation(),false);
+  }
+  else{
+   assert.equal(after.length,before.length+1);
+   assert.equal(after.filter(entry=>entry.deviceId==='b').length,before.filter(entry=>entry.deviceId==='b').length+1);
+  }
+  assert.equal(f.writes(),0);
+  assert.equal(audit.length,1);
+  assert.equal(audit[0].details?.projectId,f.origin.id);
+  assert.equal(audit[0].details?.result,'DENIED_BEFORE_EFFECT');
+  await assert.rejects(f.network.applyForDevice('b',plan.planId,true),errorCode('PREVIEW_REQUIRED'));
+ });
+}
+
+test('vendor transport rejects an unapproved IP, port, scheme, or missing binding before fetch',async()=>{
+ const transport=new BoundedFetchTransport(async()=>{assert.fail('Unauthorized vendor transport was reached')});
+ for(const location of ['https://192.0.2.99','https://192.0.2.10:8443','http://192.0.2.10']){
+  const request=readRequest();
+  request.url=new URL(location+request.url.pathname);
+  await assert.rejects(transport.request(request),errorCode('VENDOR_DESTINATION_NOT_AUTHORIZED'));
+ }
+ const request=readRequest();
+ request.credential={username:'fixture',password:'fixture'};
+ await assert.rejects(transport.request(request),errorCode('VENDOR_DESTINATION_NOT_AUTHORIZED'));
+});
+
+async function vendorTrustFixture(fetchRead:typeof fetch){
+ const db=new SiteProjectDatabase('ISOLATED_TEST'),target=vendorFixtureDevice();
+ db.upsertDevice(target);
+ const store=new InMemoryCredentialStore(),vault=new OSCredentialVault(store);
+ const saved=await vault.saveCredential({label:'fixture',username:'fixture',password:'fixture'});
+ const connect=new ConnectService(db,undefined,vault);
+ const driver=new HikvisionIsapiDriver(new BoundedFetchTransport(fetchRead));
+ const provider=new VendorCameraConfigurationProvider(new CameraDriverResolver([driver]));
+ const configuration=new CameraConfigurationService(db,vault,provider);
+ const stamp=db.getCameraReadStamp(target.id)!;
+ const inspect=(targetStamp:unknown=stamp)=>configuration.inspect(target.id,saved.id,undefined,targetStamp);
+ const authorize=()=>connect.associateCredential(target.id,saved.id,stamp);
+ return {db,target,store,vault,connect,saved,stamp,inspect,authorize,configuration};
+}
+
+test('vendor credentials require approval of the exact current selection and credential reference',async()=>{
+ let transmissions=0;
+ const f=await vendorTrustFixture(async()=>{transmissions++;return new Response('')});
+ f.connect.associateCredential('a',f.saved.id);
+ await assert.rejects(f.inspect(),errorCode('VENDOR_DESTINATION_NOT_AUTHORIZED'));
+ f.authorize();
+ const unrelated=await f.vault.saveCredential({label:'other',username:'other',password:'other'});
+ await assert.rejects(f.configuration.inspect('a',unrelated.id,undefined,f.stamp),errorCode('VENDOR_DESTINATION_NOT_AUTHORIZED'));
+ await assert.rejects(f.inspect('old-selection'),errorCode('VENDOR_DESTINATION_NOT_AUTHORIZED'));
+ const updated=structuredClone(f.db.getDeviceById('a')!);
+ updated.network.xAddr='https://192.0.2.10/changed';
+ f.db.upsertDevice(updated,'DEVICE_ADDED',true);
+ assert.throws(f.authorize,errorCode('VENDOR_DESTINATION_NOT_AUTHORIZED'));
+ await assert.rejects(f.inspect(f.db.getCameraReadStamp('a')),errorCode('VENDOR_DESTINATION_NOT_AUTHORIZED'));
+ assert.equal(transmissions,0);
+});
+
+for(const change of ['endpoint','same-IP peer','collision status','project switch','replacement'] as const){
+ test('vendor '+change+' during vault resolution permits zero transmissions',async()=>{
+  let transmissions=0;
+  const f=await vendorTrustFixture(async()=>{transmissions++;return new Response('')});
+  f.authorize();
+  const entered=deferred<void>(),material=deferred<string>();
+  f.store.resolveSecret=async()=>{entered.resolve();return material.promise};
+  const pending=f.inspect(),code=change==='same-IP peer'||change==='collision status'?'DUPLICATE_AMBIGUOUS':'TARGET_CHANGED';
+  const rejected=assert.rejects(pending,errorCode(code));
+  await Promise.race([entered.promise,rejected.then(()=>{throw Error('Inspection settled before vault resolution')})]);
+  const current=f.db.getDeviceById('a')!;
+  if(change==='endpoint'){
+   const edited=structuredClone(current);
+   edited.network.xAddr='https://192.0.2.10/new-onvif';
+   f.db.upsertDevice(edited,'DEVICE_ADDED',true);
+  }
+  if(change==='same-IP peer'){
+   const peer=structuredClone(current);
+   peer.id='peer';peer.anchor.macAddress='02:00:00:00:00:02';peer.anchor.serialNumber='peer';
+   f.db.getDevices().push(peer);
+  }
+  if(change==='collision status')current.status='COLLISION';
+  if(change==='project switch')f.db.createNewProject('Other');
+  if(change==='replacement'){
+   const replacement=structuredClone(current);
+   replacement.id='replacement';replacement.anchor.macAddress='02:00:00:00:00:02';
+   f.db.confirmProjectReplacement('a',replacement);
+  }
+  material.resolve('fixture');
+  await rejected;
+  assert.equal(transmissions,0);
+ });
+}
+
+test('an approved vendor response without MAC and serial cannot establish physical identity or enrich the row',async()=>{
+ const f=await vendorTrustFixture(async()=>new Response('<DeviceInfo><manufacturer>Hikvision</manufacturer><model>Unverified</model></DeviceInfo>'));
+ f.authorize();
+ const before=structuredClone(f.db.getDeviceById('a')!.anchor);
+ await assert.rejects(f.inspect(),errorCode('INSUFFICIENT_IDENTITY'));
+ assert.deepEqual(f.db.getDeviceById('a')!.anchor,before);
+});
+
+test('vendor challenge cannot use credentials after the destination becomes ambiguous',async()=>{
+ const authorization:Array<string|null>=[];
+ const f=await vendorTrustFixture(async(_url,options)=>{
+  authorization.push(new Headers(options?.headers).get('Authorization'));
+  const response=new Response('',{status:401,headers:{'www-authenticate':'Basic realm="fixture"'}});
+  const readBody=response.text.bind(response);
+  response.text=async()=>{
+   const result=await readBody();
+   f.db.getDeviceById('a')!.status='COLLISION';
+   return result;
+  };
+  return response;
+ });
+ f.authorize();
+ await assert.rejects(f.inspect(),errorCode('DUPLICATE_AMBIGUOUS'));
+ assert.deepEqual(authorization,[null]);
 });

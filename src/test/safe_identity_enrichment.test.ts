@@ -3,6 +3,7 @@ import { WindowsDeviceEnricher } from '../core/engine/device_enrichment.ts';
 import { SiteProjectDatabase } from '../core/storage/project_db.ts';
 import { Phase3ActiveProbing } from '../core/engine/phase3_probing.ts';
 import { VendorCameraConfigurationProvider } from '../core/drivers/vendor_configuration_provider.ts';
+import { bindCameraReadCredential } from '../core/network/camera_operation_guard.ts';
 import { CameraDriverResolver } from '../core/drivers/camera_driver.ts';
 import { PairService } from '../core/network/pair_service.ts';
 import { fieldEthernet, fieldNic } from './support/first_camera_field.ts';
@@ -13,6 +14,12 @@ let passed=0,failed=0;
 const check=(v:unknown,n:string)=>{if(v){passed++;console.log('PASS: '+n)}else{failed++;console.error('FAIL: '+n)}};
 const ip='192.168.1.100',macA='00:50:f9:63:fb:0f',macB='e4:30:22:cd:68:85';
 const camera=(id='A',mac:string|null=null):Device=>({id,anchor:{macAddress:mac,onvifEndpointUuid:id==='B'?'uuid-b':'uuid-a',vendor:'Hanwha Vision',model:'Same'},network:{ipAddress:ip,subnetMask:null,port:80,protocol:'ONVIF'},reachability:{discoveryInterface:fieldNic()},status:'ONLINE',discoveredPhase:3,firstSeenAt:'now',lastSeenAt:'now'});
+const inspectVendor=(provider:VendorCameraConfigurationProvider,device:Device)=>{
+ const origin='https://'+device.network.ipAddress;
+ device.network={...device.network,port:443,xAddr:origin+'/onvif'};
+ return provider.inspect(device,bindCameraReadCredential({username:'test',password:'test'},()=>{},
+  {origin,check:()=>{}}));
+};
 const proof=(d:Device,mac=macB)=>({source:'WS_DISCOVERY',ipAddress:ip,interfaceIndex:8,observedAt:new Date().toISOString(),anchor:{...d.anchor,macAddress:mac}});
 const bind=(d:Device,mac=macB)=>{(d.reachability as any).identityObservation=proof(d,mac);return d};
 const neighbor=(mac=macB,state='Stale')=>({lookup:async()=>({ipAddress:ip,macAddress:mac,interfaceIndex:8,state})});
@@ -37,12 +44,12 @@ async function run(){
  for(const mac of ['00:00:00:00:00:00','ff:ff:ff:ff:ff:ff','01:00:5e:00:00:01','bad']){const d=bind(camera(),mac);await new WindowsDeviceEnricher(neighbor(mac),reach).enrich(d);check(d.anchor.macAddress===null,'invalid neighbor rejected '+mac);}
  const driver=(identity:any)=>({id:'HANWHA_SUNAPI',label:'Hanwha',vendorTokens:['hanwha'],inspect:async()=>({identity,values:{}}),capabilities:()=>[],apply:async()=>{},verify:async()=>true} as any);
  for(const identity of [{manufacturer:'Hanwha',macAddress:macB,serial:'serial-a'},{manufacturer:'Hanwha',macAddress:macA,serial:'serial-b'},{manufacturer:'Hanwha',macAddress:'ff:ff:ff:ff:ff:ff',serial:'serial-a'},...['00:00:00:00:00:00','01:00:5e:00:00:01','bad'].map(macAddress=>({manufacturer:'Hanwha',macAddress,serial:'serial-a'}))]){
-  const d=camera('A',macA);d.anchor.serialNumber='serial-a';const before=JSON.stringify(d.anchor);let code='';try{await new VendorCameraConfigurationProvider(new CameraDriverResolver([driver(identity)])).inspect(d,{username:'test',password:'test'})}catch(e){code=(e as any).code}
+  const d=camera('A',macA);d.anchor.serialNumber='serial-a';const before=JSON.stringify(d.anchor);let code='';try{await inspectVendor(new VendorCameraConfigurationProvider(new CameraDriverResolver([driver(identity)])),d)}catch(e){code=(e as any).code}
   check(Boolean(code)&&JSON.stringify(d.anchor)===before,'T11 conflicting/invalid vendor response cannot mutate '+JSON.stringify(identity));
  }
- const d=camera();let insufficient=false;try{await new VendorCameraConfigurationProvider(new CameraDriverResolver([driver({manufacturer:'Hanwha',model:'Same',macAddress:macB,serial:'new'})])).inspect(d,{username:'test',password:'test'})}catch{insufficient=true}check(insufficient&&d.anchor.macAddress===null&&!d.anchor.serialNumber,'manufacturer/model/authentication are not identity binding');
- const established=camera('A',macA);await new VendorCameraConfigurationProvider(new CameraDriverResolver([driver({manufacturer:'Hanwha',macAddress:macA,serial:'new-serial'})])).inspect(established,{username:'test',password:'test'});check(established.anchor.serialNumber==='new-serial','matching established MAC allows vendor strengthening');
- const serialBound=camera();serialBound.anchor.serialNumber='serial-a';await new VendorCameraConfigurationProvider(new CameraDriverResolver([driver({manufacturer:'Hanwha',serial:'serial-a',macAddress:macA})])).inspect(serialBound,{username:'test',password:'test'});check(serialBound.anchor.macAddress===macA,'matching established typed serial supports authenticated MAC strengthening');
+ const d=camera();let insufficient=false;try{await inspectVendor(new VendorCameraConfigurationProvider(new CameraDriverResolver([driver({manufacturer:'Hanwha',model:'Same',macAddress:macB,serial:'new'})])),d)}catch{insufficient=true}check(insufficient&&d.anchor.macAddress===null&&!d.anchor.serialNumber,'manufacturer/model/authentication are not identity binding');
+ const established=camera('A',macA);await inspectVendor(new VendorCameraConfigurationProvider(new CameraDriverResolver([driver({manufacturer:'Hanwha',macAddress:macA,serial:'new-serial'})])),established);check(established.anchor.serialNumber==='new-serial','matching established MAC allows vendor strengthening');
+ const serialBound=camera();serialBound.anchor.serialNumber='serial-a';await inspectVendor(new VendorCameraConfigurationProvider(new CameraDriverResolver([driver({manufacturer:'Hanwha',serial:'serial-a',macAddress:macA})])),serialBound);check(serialBound.anchor.macAddress===macA,'matching established typed serial supports authenticated MAC strengthening');
  const conflictObservation=camera('A',macA);await new WindowsDeviceEnricher(neighbor(),reach).enrich(conflictObservation);check(conflictObservation.reachability?.neighborObservations?.[0]?.result==='CONFLICT','conflicting neighbor remains non-authoritative evidence');
  check(unproven.reachability?.neighborObservations?.every(o=>o.result==='UNBOUND'),'unproven observations remain explicitly unbound');
  const incomplete=bind(camera('B'));await new WindowsDeviceEnricher(neighbor(macB,'Incomplete'),reach).enrich(incomplete);check(incomplete.anchor.macAddress===null,'incomplete neighbor cannot promote even with proof');
@@ -62,7 +69,7 @@ async function run(){
  let response:any={manufacturer:'Hanwha',macAddress:macA,serial:'serial-a'},writes=0;
  const changing=driver(response);changing.inspect=async()=>({identity:response,values:{}});changing.capabilities=()=>[{operation:'NTP',state:'SUPPORTED',detail:''}];changing.apply=async()=>{writes++};
  const guarded=new VendorCameraConfigurationProvider(new CameraDriverResolver([changing])),target=camera('A',macA);target.anchor.serialNumber='serial-a';
- await guarded.inspect(target,{username:'test',password:'test'});response={manufacturer:'Hanwha',macAddress:macB};try{await guarded.inspect(target,{username:'test',password:'test'})}catch{}
+ await inspectVendor(guarded,target);response={manufacturer:'Hanwha',macAddress:macB};try{await inspectVendor(guarded,target)}catch{}
  let rejected=false;try{await guarded.apply(target,{username:'test',password:'test'},'NTP',{})}catch{rejected=true}check(rejected&&writes===0,'conflict invalidates earlier provider authorization');
  for(const bound of [false,true]){
   const db=new SiteProjectDatabase(),d=bound?bind(camera('B')):camera('B');d.status='DIFFERENT_SUBNET';db.upsertDevice(d);let adapter=fieldEthernet(),writes=0;

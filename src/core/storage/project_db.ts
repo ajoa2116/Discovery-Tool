@@ -133,28 +133,69 @@ export class SiteProjectDatabase {
 
   public getCameraReadStamp(id: string): string | undefined {
     const matches = this.getDevices().filter(device => device.id === id);
-    if (matches.length !== 1 || !hasIdentity(matches[0]) || matches[0].identityConflicts?.length) return undefined;
-    return this.cameraReadStamp(matches[0]);
+    const device = matches.length === 1 ? matches[0] : undefined;
+    // Invalid external IDs must not allocate revision records.
+    if (!device && !this.targetReplacementRevisions.has(id)) return undefined;
+    const fingerprint = device && this.cameraTargetFingerprint(device);
+    const revision = this.observeTargetRevision(id, fingerprint);
+    if (!device || !fingerprint || !hasIdentity(device) || device.identityConflicts?.length) return undefined;
+    return this.cameraReadStamp(id, revision, fingerprint);
   }
 
-  private cameraReadStamp(device: Device): string {
+  private cameraTargetFingerprint(device: Device): string {
     const { macAddress, onvifEndpointUuid, serialNumber, vendor, model } = device.anchor;
     const { ipAddress, port, protocol, xAddr, xAddrs } = device.network;
-    const snapshot = [this.cameraReadSession, device.id, this.getTargetReplacementRevision(device.id),
-      macAddress, onvifEndpointUuid, serialNumber, vendor, model, ipAddress, port, protocol, xAddr, xAddrs];
-    return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+    return JSON.stringify([macAddress, onvifEndpointUuid, serialNumber, vendor, model,
+      ipAddress, port, protocol, xAddr, xAddrs, Boolean(device.identityConflicts?.length)]);
+  }
+
+  private cameraReadStamp(id: string, revision: number, fingerprint: string): string {
+    return createHash('sha256').update(JSON.stringify([this.cameraReadSession, id, revision, fingerprint])).digest('hex');
   }
 
   public getSessionGeneration(): symbol { return this.sessionGeneration; }
   // Store-owned, never imported or reset to an earlier value, including A -> B -> A.
   private targetRevisionCounter=0;
-  private targetReplacementRevisions=new Map<string,number>();
-  private advanceTargetReplacementRevision(id:string):number {
-    if(this.targetRevisionCounter>=Number.MAX_SAFE_INTEGER)throw new ProjectValidationError('Target revision exhausted; replacement denied.');
-    const revision=++this.targetRevisionCounter;this.targetReplacementRevisions.set(id,revision);return revision;
+  private targetReplacementRevisions = new Map<string, {revision: number; fingerprint: string | undefined}>();
+
+  private advanceTargetReplacementRevision(id: string, fingerprint: string | undefined): number {
+    if (this.targetRevisionCounter >= Number.MAX_SAFE_INTEGER) {
+      throw new ProjectValidationError('Target revision exhausted; target change denied.');
+    }
+    const revision = ++this.targetRevisionCounter;
+    this.targetReplacementRevisions.set(id, {revision, fingerprint});
+    return revision;
   }
-  public getTargetReplacementRevision(id:string):number {
-    return this.targetReplacementRevisions.get(id)??this.advanceTargetReplacementRevision(id);
+
+  private observeTargetRevision(id: string, fingerprint: string | undefined): number {
+    const previous = this.targetReplacementRevisions.get(id);
+    if (previous && previous.fingerprint === fingerprint) return previous.revision;
+    return this.advanceTargetReplacementRevision(id, fingerprint);
+  }
+
+  private cameraTargetsById(devices: readonly Device[], ids?: ReadonlySet<string>): Map<string, Device | undefined> {
+    const targets = new Map<string, Device | undefined>();
+    for (const device of devices) {
+      if (!ids || ids.has(device.id)) {
+        targets.set(device.id, targets.has(device.id) ? undefined : device);
+      }
+    }
+    return targets;
+  }
+
+  private observeInventoryChanges(ids: ReadonlySet<string>, devices: readonly Device[]): void {
+    const tracked = new Set([...ids].filter(id => this.targetReplacementRevisions.has(id)));
+    if (!tracked.size) return;
+    const targets = this.cameraTargetsById(devices, tracked);
+    for (const id of tracked) {
+      const device = targets.get(id);
+      this.observeTargetRevision(id, device && this.cameraTargetFingerprint(device));
+    }
+  }
+
+  public getTargetReplacementRevision(id: string): number {
+    const device = this.cameraTargetsById(this.getDevices(), new Set([id])).get(id);
+    return this.observeTargetRevision(id, device && this.cameraTargetFingerprint(device));
   }
   private metadataContext?: { owner: symbol; value: MetadataWriteContext };
   public getMetadataWriteContext(): MetadataWriteContext {
@@ -180,8 +221,15 @@ export class SiteProjectDatabase {
   public getSession(): ProjectSession { const project=this.getProject(),visible=new Set(project.devices.map(d=>d.id));return { ...clone(this.session), metadataWriteContext:this.getMetadataWriteContext(), project, projectMemberDeviceIds:this.session.mode==='PROJECT'?this.getProjectMemberDevices().map(device=>device.id):[], currentListSuppression:{count:this.suppression.count,awaitingRediscovery:this.awaitingRediscovery.count,hiddenDeviceIds:this.getDevices().filter(d=>!visible.has(d.id)).map(d=>d.id)} }; }
   public getProject(): SiteProject {
     const project = clone(this.session.project);
+    const targets = this.cameraTargetsById(this.getDevices());
     project.devices = project.devices.filter(device => !this.hiddenCurrentDeviceIds.has(device.id)&&!this.suppression.hides(device,this.getDevices())&&!this.awaitingRediscovery.hides(device,this.getDevices()))
-      .map(device=>({...device,cameraTargetRevision:this.getTargetReplacementRevision(device.id),cameraReadStamp:this.cameraReadStamp(device)}));
+      .map(device => {
+        const current = targets.get(device.id);
+        const fingerprint = current && this.cameraTargetFingerprint(current);
+        const revision = this.observeTargetRevision(device.id, fingerprint);
+        return {...device, cameraTargetRevision: revision,
+          cameraReadStamp: fingerprint && this.cameraReadStamp(device.id, revision, fingerprint)};
+      });
     project.totalDevices = project.devices.length;
     return project;
   }
@@ -229,6 +277,7 @@ export class SiteProjectDatabase {
     const devices = this.session.project.devices;
     device.anchor = canonicalAnchor(device.anchor);
     const selection = selectIdentity(devices,device);
+    const affectedTargets = new Set(selection.related.map(related => related.id));
     // Scope only record continuity to provenance; ordinary storage selection remains unchanged.
     const continuityEligible = devices.filter(existing => (existing.evidenceProvenance || 'PHYSICAL_NETWORK') === (device.evidenceProvenance || 'PHYSICAL_NETWORK'));
     const continuitySelection = selectIdentity(continuityEligible, device);
@@ -285,8 +334,11 @@ export class SiteProjectDatabase {
       storedDevice.network.ipAddressHistory = Array.from(new Set([...(candidate.network.ipAddressHistory || [candidate.network.ipAddress]), ...(storedDevice.network.ipAddressHistory || [storedDevice.network.ipAddress])]));
       storedDevice.technician = { ...candidate.technician, ...storedDevice.technician };
       storedDevice.reachability = { ...candidate.reachability, ...storedDevice.reachability };
+      affectedTargets.add(candidate.id);
       devices.splice(i, 1);
     }
+    affectedTargets.add(storedDevice.id);
+    this.observeInventoryChanges(affectedTargets, devices);
     this.session.project.totalDevices=devices.length;
     // Read-only discovery can surface a new row without adding it to saved membership.
     if(runtime&&existingIndex<0&&this.session.mode==='PROJECT')this.currentOnlyDeviceIds.add(storedDevice.id);
@@ -337,7 +389,9 @@ export class SiteProjectDatabase {
   public isProjectMember(id: string): boolean { return this.getProjectMemberDevices().some(device => device.id === id); }
   public applyReverification(memberDevices: Device[], liveOnlyDevices: Device[], persistentChanged: boolean, _dirtyBefore: boolean): void {
     const memberIds = new Set(memberDevices.map(device => device.id));
-    this.session.project.devices = [...clone(memberDevices), ...clone(liveOnlyDevices).filter(device => !memberIds.has(device.id))];
+    const devices = [...clone(memberDevices), ...clone(liveOnlyDevices).filter(device => !memberIds.has(device.id))];
+    this.observeInventoryChanges(new Set(this.targetReplacementRevisions.keys()), devices);
+    this.session.project.devices = devices;
     this.currentOnlyDeviceIds = new Set(liveOnlyDevices.filter(device => !memberIds.has(device.id)).map(device => device.id));
     for (const device of memberDevices) if (device.sessionVerification === 'VERIFIED') this.restoreDiscoveredDevice(device);
     this.session.project.totalDevices = this.session.project.devices.length;
@@ -356,10 +410,13 @@ export class SiteProjectDatabase {
     const timestamp = new Date().toISOString();
     const history = Array.from(new Set([...(original.network.ipAddressHistory || [original.network.ipAddress]), original.network.ipAddress, replacement.network.ipAddress]));
     const updated: Device = { ...original, ...clone(replacement), id: original.id, technician: clone(original.technician), firstSeenAt: original.firstSeenAt, anchor: clone(replacement.anchor), network: { ...clone(replacement.network), ipAddressHistory: history }, sessionVerification: 'VERIFIED', lastSeenAt: replacement.lastSeenAt || timestamp };
-    this.advanceTargetReplacementRevision(originalId);
+    this.advanceTargetReplacementRevision(originalId, this.cameraTargetFingerprint(updated));
     this.session.project.devices[index] = updated;
     const duplicateIndex = this.session.project.devices.findIndex((device, candidateIndex) => candidateIndex !== index && device.id === replacement.id && this.currentOnlyDeviceIds.has(device.id));
-    if (duplicateIndex >= 0) this.session.project.devices.splice(duplicateIndex, 1);
+    if (duplicateIndex >= 0) {
+      this.session.project.devices.splice(duplicateIndex, 1);
+      this.observeInventoryChanges(new Set([replacement.id]), this.getDevices());
+    }
     this.currentOnlyDeviceIds.delete(replacement.id); this.hiddenCurrentDeviceIds.delete(original.id);
     this.appendHistory({ type:'REPLACEMENT_CONFIRMED', title:'Replacement Confirmed', summary:'Technician confirmed Project device replacement.', deviceId:original.id, timestamp, level:'SUCCESS', category:'EDGE_CASE', result:'SUCCESS', details: { previousIdentity: { macAddress: original.anchor.macAddress, onvifEndpointUuid: original.anchor.onvifEndpointUuid, serialNumber: original.anchor.serialNumber, ipAddress: original.network.ipAddress }, replacementIdentity: { macAddress: replacement.anchor.macAddress, onvifEndpointUuid: replacement.anchor.onvifEndpointUuid, serialNumber: replacement.anchor.serialNumber, ipAddress: replacement.network.ipAddress } } });
     this.markDirty();
@@ -368,7 +425,7 @@ export class SiteProjectDatabase {
   public removeDeviceFromCurrentList(id: string): Device {
     const device = this.getDeviceById(id);
     if (!device) throw new ProjectValidationError('Device not found.');
-    this.advanceTargetReplacementRevision(id);
+    this.advanceTargetReplacementRevision(id, this.cameraTargetFingerprint(device));
     if(!this.suppression.add(device,this.getDevices()))this.hiddenCurrentDeviceIds.add(id);
     return clone(device);
   }
@@ -376,7 +433,7 @@ export class SiteProjectDatabase {
     if (this.session.mode !== 'PROJECT') throw new ProjectValidationError('Remove from Project is available only for a saved Project session.');
     const index = this.session.project.devices.findIndex(device => device.id === id);
     if (index < 0) throw new ProjectValidationError('Device not found.');
-    this.advanceTargetReplacementRevision(id);
+    this.advanceTargetReplacementRevision(id, undefined);
     const [device] = this.session.project.devices.splice(index, 1);
     this.appendHistory({ type:'DEVICE_REMOVED', title:'Removed from Project', summary:'Technician explicitly removed this device from Project membership.', deviceId:device.id, details:{ operation:'REMOVE_FROM_PROJECT', identity:{ macAddress:device.anchor.macAddress,onvifEndpointUuid:device.anchor.onvifEndpointUuid,serialNumber:device.anchor.serialNumber } } });
     this.hiddenCurrentDeviceIds.delete(id); this.currentOnlyDeviceIds.delete(id);

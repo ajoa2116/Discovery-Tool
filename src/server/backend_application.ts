@@ -1,3 +1,4 @@
+import { CameraRequestLifetimes } from './camera_request_lifetime.ts';
 import { cameraGuardFor } from '../core/network/camera_operation_guard.ts';
 import { registerProjectExportRoutes } from './project_export_routes.ts';
 import {createCurrentListRouter} from './current_list_routes.ts';
@@ -150,7 +151,8 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
     async database => { const sessionId = crypto.randomUUID(); reverifySessionId = sessionId; try { return await pipelineEngine.runDiscoveryScan({ database, context: { origin: 'REVERIFY', sessionId }, emitTerminalEvent: false, emitDeviceEvents: false }); } finally { reverifySessionId = null; } },
     () => reverifySessionId ? pipelineEngine.stopDiscovery(reverifySessionId) : false,
   );
-  const cameraNetworkControllers = new Map<string, AbortController>();
+  const cameraNetworkControllers = new CameraRequestLifetimes();
+  const bulkConfigurationRequests = new CameraRequestLifetimes();
   let recoveryInspected=false;
   const buildIdentity=readBuildIdentity();
   const preflightService = new WindowsPreflightService({
@@ -540,7 +542,7 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
   app.post('/api/connect/:deviceId/recheck/cancel', (req, res) => { connectRecheckControllers.get(req.params.deviceId)?.abort(); res.status(202).json({ cancelled: true }); });
   app.post('/api/connect/:deviceId/activation', (req, res) => { try { res.json({ activationState: connectService.markFirstLogin(req.params.deviceId, req.body.required === true) }); } catch (error: any) { res.status(400).json({ error: error.message }); } });
   app.get('/api/connect/:deviceId/credentials', (req, res) => { try { res.json(connectService.safeCredentials(req.params.deviceId)); } catch (error: any) { res.status(404).json({ error: error.message }); } });
-  app.post('/api/connect/:deviceId/credentials/select', (req, res) => { try { res.json(connectService.associateCredential(req.params.deviceId, String(req.body.credentialId || ''))); } catch (error: any) { res.status(400).json({ error: error.message }); } });
+  app.post('/api/connect/:deviceId/credentials/select', (req, res) => { try { res.json(connectService.associateCredential(req.params.deviceId, String(req.body.credentialId || ''), req.body.vendorTargetStamp)); } catch (error: any) { res.status(400).json({ error: error.message }); } });
   app.post('/api/connect/:deviceId/credentials', async (req, res) => { try { res.json(await connectService.saveCredential(req.params.deviceId, req.body)); } catch (error: any) { res.status(400).json({ error: error.message }); } });
   app.put('/api/connect/:deviceId/credentials/:credentialId', async(req,res)=>{try{res.json(await connectService.updateCredential(req.params.deviceId,req.params.credentialId,req.body))}catch(error:any){res.status(400).json({error:error.message})}});
   app.delete('/api/connect/:deviceId/credentials/:credentialId', async(req,res)=>{try{res.json(await connectService.deleteCredential(req.params.deviceId,req.params.credentialId))}catch(error:any){res.status(400).json({error:error.message})}});
@@ -575,21 +577,36 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
   });
 
   // Device Configuration & ONVIF Parameter Update
-  app.get('/api/device/:identifier/network/current', async (req, res) => { const controller=new AbortController();cameraNetworkControllers.set(req.params.identifier,controller);try{res.json(await cameraNetworkService.readCurrent(req.params.identifier,String(req.query.credentialId||''),controller.signal,req.query.targetStamp??null))}catch(error:any){safeError(res,error,400,'CAMERA_NETWORK_READ',req.params.identifier)}finally{cameraNetworkControllers.delete(req.params.identifier)}});
-  app.post('/api/device/:identifier/network/candidates', async (req, res) => { const controller=new AbortController();cameraNetworkControllers.set(req.params.identifier,controller);try{res.json({candidates:await cameraNetworkService.findCandidates(req.params.identifier,Number(req.body.prefixLength),req.body.gateway,controller.signal)})}catch(error:any){res.status(400).json({error:error.message,code:error.code})}finally{cameraNetworkControllers.delete(req.params.identifier)}});
-  app.post('/api/device/:identifier/network/preview', async (req, res) => { const controller=new AbortController();cameraNetworkControllers.set(req.params.identifier,controller);try{res.json(await cameraNetworkService.preview(req.params.identifier,String(req.body.credentialId||''),req.body.target,controller.signal,req.body.targetStamp??null))}catch(error:any){safeError(res,error,400,'CAMERA_NETWORK_PREVIEW',req.params.identifier)}finally{cameraNetworkControllers.delete(req.params.identifier)}});
-  app.post('/api/device/:identifier/network/apply', async (req, res) => { try{const result=await cameraNetworkService.apply(String(req.body.planId||''),req.body.confirmed===true);broadcast({type:'DEVICE_NETWORK_CONFIG_UPDATED',data:{result,project:projectDb.getProject()}});res.json(result)}catch(error:any){safeError(res,error,400,'CAMERA_NETWORK_APPLY',req.params.identifier)} });
-  app.post('/api/device/:identifier/network/cancel', (req,res)=>{cameraNetworkControllers.get(req.params.identifier)?.abort();res.status(202).json({cancelled:cameraNetworkService.cancel(req.params.identifier)})});
+  app.get('/api/device/:identifier/network/current', async (req, res) => { const request=cameraNetworkControllers.start(res,req.params.identifier);try{res.json(await cameraNetworkService.readCurrent(req.params.identifier,String(req.query.credentialId||''),request.signal,req.query.targetStamp??null))}catch(error:any){if(!res.destroyed)safeError(res,error,400,'CAMERA_NETWORK_READ',req.params.identifier)}finally{request.finish()}});
+  app.post('/api/device/:identifier/network/candidates', async (req, res) => { const request=cameraNetworkControllers.start(res,req.params.identifier);try{res.json({candidates:await cameraNetworkService.findCandidates(req.params.identifier,Number(req.body.prefixLength),req.body.gateway,request.signal)})}catch(error:any){if(!res.destroyed)res.status(400).json({error:error.message,code:error.code})}finally{request.finish()}});
+  app.post('/api/device/:identifier/network/preview', async (req, res) => { const request=cameraNetworkControllers.start(res,req.params.identifier);try{res.json(await cameraNetworkService.preview(req.params.identifier,String(req.body.credentialId||''),req.body.target,request.signal,req.body.targetStamp??null))}catch(error:any){if(!res.destroyed)safeError(res,error,400,'CAMERA_NETWORK_PREVIEW',req.params.identifier)}finally{request.finish()}});
+  app.post('/api/device/:identifier/network/apply', async (req, res) => { try{const result=await cameraNetworkService.applyForDevice(req.params.identifier,String(req.body.planId||''),req.body.confirmed===true);broadcast({type:'DEVICE_NETWORK_CONFIG_UPDATED',data:{result,project:projectDb.getProject()}});res.json(result)}catch(error:any){safeError(res,error,400,'CAMERA_NETWORK_APPLY',req.params.identifier)} });
+  app.post('/api/device/:identifier/network/cancel', (req,res)=>{const readsCancelled=cameraNetworkControllers.abortScope(req.params.identifier);const plansCancelled=cameraNetworkService.cancel(req.params.identifier);res.status(202).json({cancelled:readsCancelled||plansCancelled})});
 
   // Broader camera configuration — authenticated, previewed, confirmed, and verified server-side.
-  app.get('/api/device/:identifier/configuration/capabilities',async(req,res)=>{try{res.json(await cameraConfigurationService.inspect(req.params.identifier,String(req.query.credentialId||'')))}catch(error:any){safeError(res,error,400,'CAMERA_CONFIG_READ',req.params.identifier)}});
-  app.post('/api/device/:identifier/configuration/preview',async(req,res)=>{try{res.json(await cameraConfigurationService.preview(req.params.identifier,String(req.body.credentialId||''),req.body.operation,req.body.proposal))}catch(error:any){safeError(res,error,400,'CAMERA_CONFIG_PREVIEW',req.params.identifier)}});
-  app.post('/api/device/:identifier/configuration/apply',async(req,res)=>{try{const result=await cameraConfigurationService.apply(String(req.body.planId||''),req.body.confirmed===true);broadcast({type:'DEVICE_CONFIG_UPDATED',data:{result,project:projectDb.getProject()}});res.json(result)}catch(error:any){safeError(res,error,400,'CAMERA_CONFIG_APPLY',req.params.identifier)}});
+  app.get('/api/device/:identifier/configuration/capabilities',async(req,res)=>{try{res.json(await cameraConfigurationService.inspect(req.params.identifier,String(req.query.credentialId||''),undefined,req.query.targetStamp))}catch(error:any){safeError(res,error,400,'CAMERA_CONFIG_READ',req.params.identifier)}});
+  app.post('/api/device/:identifier/configuration/preview',async(req,res)=>{try{res.json(await cameraConfigurationService.preview(req.params.identifier,String(req.body.credentialId||''),req.body.operation,req.body.proposal,undefined,undefined,req.body.targetStamp))}catch(error:any){safeError(res,error,400,'CAMERA_CONFIG_PREVIEW',req.params.identifier)}});
+  app.post('/api/device/:identifier/configuration/apply',async(req,res)=>{try{const result=await cameraConfigurationService.applyForDevice(req.params.identifier,String(req.body.planId||''),req.body.confirmed===true);broadcast({type:'DEVICE_CONFIG_UPDATED',data:{result,project:projectDb.getProject()}});res.json(result)}catch(error:any){safeError(res,error,400,'CAMERA_CONFIG_APPLY',req.params.identifier)}});
   app.post('/api/device/:identifier/configuration/cancel',(req,res)=>res.status(202).json({cancelled:cameraConfigurationService.cancel(String(req.body.planId||''))}));
-  app.post('/api/bulk/configuration/plan',async(req,res)=>{try{res.json(await cameraConfigurationService.createBulkPlan(req.body.deviceIds||[],req.body.credentialIds||{},req.body.operation,req.body.proposal,false,req.body.targetStamps??null))}catch(error:any){safeError(res,error,400,'BULK_CAMERA_CONFIG_PLAN')}});
+  app.post('/api/bulk/configuration/plan',async(req,res)=>{
+    const request=bulkConfigurationRequests.start(res);
+    try {
+      const plan=await cameraConfigurationService.createBulkPlan(req.body.deviceIds||[],req.body.credentialIds||{},
+        req.body.operation,req.body.proposal,false,req.body.targetStamps??null,request.signal);
+      if(!res.destroyed)res.json(plan);
+    }catch(error){if(!res.destroyed)safeError(res,error,400,'BULK_CAMERA_CONFIG_PLAN')}
+    finally{request.finish()}
+  });
   app.post('/api/bulk/configuration/:batchId/apply',async(req,res)=>{try{const batch=await cameraConfigurationService.applyBulk(req.params.batchId,req.body.confirmed===true);broadcast({type:'BULK_DEVICE_CONFIG_UPDATED',data:{batch,project:projectDb.getProject()}});res.json(batch)}catch(error:any){safeError(res,error,400,'BULK_CAMERA_CONFIG_APPLY')}});
   app.post('/api/bulk/configuration/:batchId/cancel',(req,res)=>res.status(202).json({cancelled:cameraConfigurationService.cancelBulk(req.params.batchId)}));
-  app.post('/api/bulk/configuration/:batchId/retry',async(req,res)=>{try{res.json(await cameraConfigurationService.retryBulk(req.params.batchId))}catch(error:any){res.status(400).json({error:error.message,code:error.code})}});
+  app.post('/api/bulk/configuration/:batchId/retry',async(req,res)=>{
+    const request=bulkConfigurationRequests.start(res);
+    try{
+      const plan=await cameraConfigurationService.retryBulk(req.params.batchId,request.signal);
+      if(!res.destroyed)res.json(plan);
+    }catch(error:any){if(!res.destroyed)res.status(400).json({error:error.message,code:error.code})}
+    finally{request.finish()}
+  });
 
   app.get('/api/device/:identifier/config', (req, res) => {
     try { res.json(legacyConfigurationBoundary.read(req.params.identifier)); }
@@ -654,7 +671,7 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
 
   const cleanupErrors: unknown[] = [];
   const cleanup = async (operation: () => void | Promise<void>) => { try { await operation(); } catch (error) { cleanupErrors.push(error); } };
-  const activeControllers = function* () { yield* diagnosticControllers.values(); yield* connectRecheckControllers.values(); yield* cameraNetworkControllers.values(); };
+  const activeControllers = function* () { yield* diagnosticControllers.values(); yield* connectRecheckControllers.values(); yield* cameraNetworkControllers.controllers(); yield* bulkConfigurationRequests.controllers(); };
   const closeHttp = async () => { await listenSettled; await new Promise<void>((resolve, reject) => {
     if (!server) return resolve();
     for (const socket of connectionClosures.keys()) socket.destroy();

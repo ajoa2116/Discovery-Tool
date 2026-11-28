@@ -57,16 +57,27 @@ export function uniqueCameraIds(ids:unknown,minimum=2):string[] {
   const unique=[...new Set(ids as string[])];need(unique.length>=minimum,'SELECTION_REQUIRED');return unique;
 }
 type CameraCredential = {username:string;password:string};
+interface VendorReadAuthorization { readonly origin:string; readonly check:()=>void }
 const readChecks = new WeakMap<CameraCredential,()=>void>();
+const vendorReadAuthorizations = new WeakMap<CameraCredential,VendorReadAuthorization>();
 
-export function bindCameraReadCredential(credential:CameraCredential,check:()=>void):CameraCredential {
+export function bindCameraReadCredential(credential:CameraCredential,check:()=>void,vendor?:VendorReadAuthorization):CameraCredential {
   const bound=Object.freeze({username:credential.username,password:credential.password});
   readChecks.set(bound,check);
+  if(vendor)vendorReadAuthorizations.set(bound,Object.freeze({...vendor}));
   return bound;
 }
 
 export function checkCameraReadCredential(credential:CameraCredential):void {
   readChecks.get(credential)?.();
+}
+
+export function checkVendorReadCredential(credential:CameraCredential,destination:URL|undefined):void {
+  const authorization=vendorReadAuthorizations.get(credential);
+  need(authorization && destination?.protocol==='https:' && destination.origin===authorization.origin,
+    'VENDOR_DESTINATION_NOT_AUTHORIZED');
+  checkCameraReadCredential(credential);
+  authorization.check();
 }
 
 export function assertCameraReadStamp(store: {getCameraReadStamp(id:string):string|undefined}, id:string, expected:unknown):string {

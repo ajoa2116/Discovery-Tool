@@ -21,3 +21,38 @@ export function cameraModalRequestCurrent(owner:CameraModalRequestOwner,current:
   return current.isOpen&&owner.targetKey===current.targetKey&&owner.generation===current.generation&&
     (owner.request===undefined||owner.request===current.request)&&(owner.batchId===undefined||owner.batchId===current.batchId);
 }
+
+
+/** One dialog owns one active response, including its error and loading updates. */
+export class CameraModalRequests {
+  private active?: AbortController;
+
+  cancel(): void {
+    const controller=this.active;
+    this.active=undefined;
+    controller?.abort();
+  }
+
+  async run<T>(isOwnerCurrent:()=>boolean, request:(signal:AbortSignal)=>Promise<T>, handlers:{
+    start:()=>void; success:(value:T)=>void; failure:(error:unknown)=>void; finish:()=>void;
+  }):Promise<void>{
+    if(!isOwnerCurrent())return;
+    this.cancel();
+    const controller=new AbortController();
+    this.active=controller;
+    const ownsResponse=()=>this.active===controller&&!controller.signal.aborted&&isOwnerCurrent();
+    try{
+      handlers.start();
+      const value=await request(controller.signal);
+      if(ownsResponse())handlers.success(value);
+    }catch(error){
+      if(ownsResponse())handlers.failure(error);
+    }finally{
+      if(this.active===controller){
+        const shouldFinish=ownsResponse();
+        this.active=undefined;
+        if(shouldFinish)handlers.finish();
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { checkCameraReadCredential, denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
+import { CameraSafetyError, checkVendorReadCredential, denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
 import { assessAuthenticatedIdentity } from '../../shared/identity_enrichment.ts';
 import { canonicalMac } from '../../shared/identity_policy.ts';
 import { Device } from '../../types/index.ts';
@@ -39,6 +39,17 @@ function requireVendorRead(url:URL,method:string,body:unknown,headers?:Record<st
     throw new CameraDriverError('Only explicitly supported vendor read requests are permitted.','READ_ONLY_REQUEST_REQUIRED');
 }
 
+/** The observed XAddr must corroborate the HTTPS authority the existing driver would use. */
+export function vendorCameraOrigin(device:Device):URL|undefined {
+  if(net.isIP(device.network.ipAddress)!==4||!device.network.xAddr?.startsWith('https:'))return undefined;
+  try{
+    const observed=new URL(device.network.xAddr);
+    if(observed.protocol!=='https:'||observed.hostname!==device.network.ipAddress||
+      Number(observed.port||443)!==(device.network.port||443)||observed.username||observed.password||observed.hash)return undefined;
+    return new URL(observed.origin);
+  }catch{return undefined}
+}
+
 export class BoundedFetchTransport implements DriverHttpTransport {
   constructor(private readonly fetchRead:typeof fetch=globalThis.fetch){}
   async request(request:DriverHttpRequest):Promise<DriverHttpResponse>{
@@ -53,7 +64,10 @@ export class BoundedFetchTransport implements DriverHttpTransport {
     signal?.addEventListener('abort',abort,{once:true});
     const transmit=async(authorization?:string)=>{
       requireVendorRead(new URL(href),'GET',undefined);
-      checkCameraReadCredential(sourceCredential);
+      checkVendorReadCredential(sourceCredential,url);
+      if(process.env.NODE_TLS_REJECT_UNAUTHORIZED==='0'){
+        throw new CameraDriverError('Vendor reads require normal TLS certificate validation.','TLS_WARNING');
+      }
       if(signal?.aborted||controller.signal.aborted)throw new CameraDriverError('Vendor read cancelled or timed out.',signal?.aborted?'CANCELLED':'TIMEOUT');
       const response=await this.fetchRead(href,{method:'GET',headers:authorization?{Authorization:authorization}:undefined,redirect:'manual',signal:controller.signal});
       if(response.status>=300&&response.status<400)throw new CameraDriverError('Vendor read redirects are denied.','REDIRECT_DENIED');
@@ -77,7 +91,7 @@ export class BoundedFetchTransport implements DriverHttpTransport {
       }
       return{status:response.status,headers:Object.fromEntries(response.headers.entries()),body:await response.text()};
     }catch(error){
-      if(error instanceof CameraDriverError)throw error;
+      if(error instanceof CameraDriverError||error instanceof CameraSafetyError)throw error;
       if((error as Error).name==='AbortError')throw new CameraDriverError(signal?.aborted?'Vendor request cancelled.':'Vendor request timed out.',signal?.aborted?'CANCELLED':'TIMEOUT');
       const message=(error as Error).message;
       if(/certificate|self signed|tls/i.test(message))throw new CameraDriverError('The camera TLS certificate is not trusted.','TLS_WARNING');
@@ -115,7 +129,7 @@ export abstract class HttpCameraVendorDriver implements CameraVendorDriver {
   protected async change(_device:Device,_credential:{username:string;password:string},_path:string,_method:'GET'|'PUT'|'POST'='GET',_body?:string,_signal?:AbortSignal,_headers:Record<string,string>={}):Promise<string>{return denyUnverifiedCameraWrite();}
   protected async request(device:Device,credential:{username:string;password:string},path:string,method:'GET'|'PUT'|'POST'='GET',body?:string,signal?:AbortSignal,headers:Record<string,string>={}){
     const url=this.url(device,path);requireVendorRead(url,method,body,headers);
-    checkCameraReadCredential(credential);
+    checkVendorReadCredential(credential,url);
     const response=await this.transport.request({url,method,body,signal,timeoutMs:this.timeoutMs,credential,headers});
     if(response.status===401||response.status===403)throw new CameraDriverError('Camera authentication failed.','AUTHENTICATION_FAILED');
     if(response.status===404||response.status===405||response.status===501)throw new CameraDriverError('The vendor endpoint does not support this operation.','UNSUPPORTED');
@@ -133,5 +147,5 @@ export class CameraDriverResolver {
     if(candidates.size>1)return{driver:null,provider:'Unsupported / ambiguous vendor',evidence,confidence:'UNKNOWN'};
     const driver=[...candidates][0];return driver?{driver,provider:driver.label,evidence,confidence:'POSITIVE'}:{driver:null,provider:'Unsupported / unknown vendor',evidence:[],confidence:'UNKNOWN'};
   }
-  confirm(device:Device,driver:CameraVendorDriver,identity:DriverIdentity):DriverSelection{const binding=assessAuthenticatedIdentity(device,identity);if(binding==='CONFLICT'||binding==='INVALID')throw new CameraDriverError('Provider identity conflicts with established physical evidence.','IDENTITY_CONFLICT');if(binding==='INSUFFICIENT'&&(identity.macAddress||identity.serial))throw new CameraDriverError('Provider response is not bound to the intended physical identity.','INSUFFICIENT_IDENTITY');const value=identity.manufacturer||driver.label;if(!driver.vendorTokens.some(t=>value.toLowerCase().includes(t.toLowerCase())))throw new CameraDriverError('Vendor response conflicts with the selected driver.','AMBIGUOUS_IDENTITY');return{driver,provider:driver.label,evidence:[{source:'VENDOR_RESPONSE',value,confidence:'HIGH'}],confidence:binding==='BOUND'?'VERIFIED':'POSITIVE'}}
+  confirm(device:Device,driver:CameraVendorDriver,identity:DriverIdentity):DriverSelection{const binding=assessAuthenticatedIdentity(device,identity);if(binding==='CONFLICT'||binding==='INVALID')throw new CameraDriverError('Provider identity conflicts with established physical evidence.','IDENTITY_CONFLICT');if(binding==='INSUFFICIENT')throw new CameraDriverError('Provider response is not bound to the intended physical identity.','INSUFFICIENT_IDENTITY');const value=identity.manufacturer||driver.label;if(!driver.vendorTokens.some(t=>value.toLowerCase().includes(t.toLowerCase())))throw new CameraDriverError('Vendor response conflicts with the selected driver.','AMBIGUOUS_IDENTITY');return{driver,provider:driver.label,evidence:[{source:'VENDOR_RESPONSE',value,confidence:'HIGH'}],confidence:'VERIFIED'}}
 }

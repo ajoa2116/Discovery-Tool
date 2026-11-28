@@ -47,8 +47,19 @@ interface NetworkReadAdmission {
 }
 
 export class CameraNetworkConfigurationService {
-  private plans=new Map<string,NetworkPreview>(); private bindings=new Map<string,CameraPlanBinding>(); private states=new Map<string,CameraNetworkState>(); private duplicateAuthorizations=new Map<string,DuplicateAuthorization>();
+  private plans=new Map<string,NetworkPreview>(); private bindings=new Map<string,CameraPlanBinding>(); private duplicateAuthorizations=new Map<string,DuplicateAuthorization>();
   constructor(private db:SiteProjectDatabase=projectDb,private vault:OSCredentialVault=osVault,private transport:CameraConfigurationTransport=new OnvifCameraConfigurationTransport(),private adapters:WindowsNetworkAdapterService=new PowerShellWindowsNetworkAdapterService(),private evidence:AddressEvidenceProvider=new WindowsAddressEvidenceProvider(),private reverifier:CameraReverifier=new TargetedCameraReverifier(),private guard:CameraOperationGuard=cameraGuardFor(db)){}
+  private stateOwner?:symbol;
+  private readonly statesByDevice=new Map<string,CameraNetworkState>();
+  private get states():Map<string,CameraNetworkState>{
+    const owner=this.db.getSessionGeneration();
+    if(this.stateOwner!==owner){
+      this.statesByDevice.clear();
+      this.stateOwner=owner;
+    }
+    return this.statesByDevice;
+  }
+
   state(deviceId:string){return this.states.get(deviceId)||'IDLE'}
   hasActiveOperation(){return[...this.states.values()].some(state=>['AUTHENTICATING','APPLYING','WAITING_FOR_DEVICE','REVERIFYING'].includes(state))}
   private destination(id:string,consumeAuthorization:boolean,readAdmission?:NetworkReadAdmission){
@@ -75,7 +86,7 @@ export class CameraNetworkConfigurationService {
   authorizeIsolatedDuplicate(deviceId:string){this.duplicateAuthorizations.set(deviceId,{remainingUses:3})}
   revokeDuplicateAuthorization(deviceId:string){this.duplicateAuthorizations.delete(deviceId)}
   private endpoint(d:Device){const raw=[...(d.network.xAddrs||[]),d.network.xAddr].filter(Boolean) as string[];for(const value of raw){try{const u=new URL(value);if(['http:','https:'].includes(u.protocol)&&u.hostname===d.network.ipAddress)return u}catch{}}throw new CameraNetworkError('No validated ONVIF device-service endpoint is available for this camera.','INVALID_ENDPOINT')}
-  private async credential(id:string){if(!this.vault.hasCredential(id))throw new CameraNetworkError('Credential reference not found.','CREDENTIAL_NOT_FOUND');const material=await this.vault.resolveCredentialMaterial(id);if(!material)throw new CameraNetworkError('The saved credential is unavailable on this computer.','CREDENTIAL_NOT_FOUND');return material}
+  private async credential(id:string,signal?:AbortSignal){if(!this.vault.hasCredential(id))throw new CameraNetworkError('Credential reference not found.','CREDENTIAL_NOT_FOUND');const material=await this.vault.resolveCredentialMaterial(id,signal);if(!material)throw new CameraNetworkError('The saved credential is unavailable on this computer.','CREDENTIAL_NOT_FOUND');return material}
   async readCurrent(deviceId:string,credentialId:string,signal?:AbortSignal,expectedStamp?:unknown){
     const assertNotCancelled=()=>{if(signal?.aborted)throw new CameraNetworkError('Read cancelled.','CANCELLED');};
     assertNotCancelled();
@@ -89,7 +100,7 @@ export class CameraNetworkConfigurationService {
     };
     this.states.set(deviceId,'READING_CURRENT');
     try{
-      const material=await this.credential(credentialId);
+      const material=await this.credential(credentialId,signal).catch(error=>{assertNotCancelled();throw error;});
       checkTarget();
       const {device,peers,collision,grant}=this.destination(deviceId,true);
       const readAdmission={grant,peerIds:new Set(peers.map(peer=>peer.id)),collision};
@@ -111,6 +122,14 @@ export class CameraNetworkConfigurationService {
   async findCandidates(deviceId:string,prefixLength:number,gateway?:string,signal?:AbortSignal){const d=this.device(deviceId);validateIp(d.network.ipAddress);if(!Number.isInteger(prefixLength)||prefixLength<8||prefixLength>30)throw new CameraNetworkError('Prefix length must be between 8 and 30.','INVALID_SUBNET');this.states.set(d.id,'CHECKING_TARGET');const base=(ipInt(d.network.ipAddress)&prefixMask(prefixLength))>>>0;const broadcast=(base+(2**(32-prefixLength)-1))>>>0;if(broadcast-base>4095)throw new CameraNetworkError('Address search is limited to 4096 addresses. Narrow the subnet.','SUBNET_TOO_LARGE');const adapters=await this.adapters.inspectAdapters(signal);const local=new Set(adapters.flatMap(a=>a.ipv4Addresses.map(x=>x.address)));const neighbor=await this.evidence.neighborIps(signal);const known=new Set(this.db.getDevices().map(x=>x.network.ipAddress));const collisions=new Set(this.db.getCollisions().filter(x=>!x.resolved).map(x=>x.ipAddress));const out:IpCandidate[]=[];for(let n=base+1;n<broadcast&&out.length<3&&n<base+257;n++){if(signal?.aborted)throw new CameraNetworkError('Address check cancelled.','CANCELLED');const ip=intIp(n);if(ip===d.network.ipAddress||ip===gateway||local.has(ip)||known.has(ip)||collisions.has(ip)||neighbor.has(ip))continue;const occupied=await this.evidence.hasOccupant(ip,signal);if(occupied)continue;out.push({ipAddress:ip,confidence:'UNCERTAIN',label:'No occupant detected',checkedAt:new Date().toISOString(),evidence:['Not discovered or saved','Not locally assigned','Absent from neighbor table','Bounded targeted checks found no positive occupant; silence alone is not proof']})}return out}
   async validateTarget(deviceId:string,target:NetworkTarget,signal?:AbortSignal){const d=this.device(deviceId);validateIp(target.ipAddress);if(!Number.isInteger(target.prefixLength)||target.prefixLength<1||target.prefixLength>30)throw new CameraNetworkError('Invalid subnet prefix.','INVALID_SUBNET');const base=(ipInt(target.ipAddress)&prefixMask(target.prefixLength))>>>0;const broadcast=(base+(2**(32-target.prefixLength)-1))>>>0;const value=ipInt(target.ipAddress);if(target.gateway){validateIp(target.gateway);if(target.gateway===target.ipAddress)throw new CameraNetworkError('Target address cannot be the gateway.','IP_CONFLICT');if(((ipInt(target.gateway)&prefixMask(target.prefixLength))>>>0)!==base)throw new CameraNetworkError('Gateway is outside the target subnet.','INVALID_GATEWAY')}if(target.dhcp===true)return true;if(value===base||value===broadcast)throw new CameraNetworkError('Target cannot be the network or broadcast address.','RESERVED_IP');if(target.ipAddress===d.network.ipAddress)throw new CameraNetworkError('Target address is unchanged.','NO_OP');const adapters=await this.adapters.inspectAdapters(signal);if(adapters.some(a=>a.ipv4Addresses.some(x=>x.address===target.ipAddress)))throw new CameraNetworkError('Target address is assigned to this PC.','IP_CONFLICT');if(this.db.getDevices().some(x=>x.network.ipAddress===target.ipAddress)||this.db.getCollisions().some(x=>!x.resolved&&x.ipAddress===target.ipAddress)||(await this.evidence.neighborIps(signal)).has(target.ipAddress)||await this.evidence.hasOccupant(target.ipAddress,signal))throw new CameraNetworkError('Positive evidence indicates that the target address is occupied.','IP_CONFLICT');return true}
   async preview(deviceId:string,credentialId:string,target:NetworkTarget,signal?:AbortSignal,expectedStamp?:unknown){const boundTarget=immutableCameraData(target),binding=this.guard.capture(deviceId,'ONVIF','NETWORK',boundTarget,credentialId);const d=this.device(deviceId);const current=await this.readCurrent(deviceId,credentialId,signal,expectedStamp);this.guard.assertCurrent(binding);if(signal?.aborted)throw new CameraNetworkError('Preview cancelled.','CANCELLED');await this.validateTarget(deviceId,boundTarget,signal);this.guard.assertCurrent(binding);if(signal?.aborted)throw new CameraNetworkError('Preview cancelled.','CANCELLED');const ref=this.vault.getCredential(credentialId);const plan:NetworkPreview={targetSnapshot:binding.target,planId:crypto.randomUUID(),state:'READY_FOR_CONFIRMATION',deviceId:d.id,identity:{name:d.technician?.name,vendor:d.anchor.vendor,model:d.anchor.model,mac:d.anchor.macAddress,uuid:d.anchor.onvifEndpointUuid},current,proposed:{...boundTarget,dhcp:boundTarget.dhcp??false},credentialId,credentialLabel:ref?.label,protocol:'ONVIF',expectedEffect:'The camera may temporarily disappear while applying its new IPv4 address.',warning:'The PC network will not automatically change. Pair is always technician-controlled.',pcNetworkChange:false,createdAt:new Date().toISOString()};this.plans.set(plan.planId,immutableCameraData(plan));this.bindings.set(plan.planId,binding);this.states.set(d.id,'READY_FOR_CONFIRMATION');return structuredClone(plan)}
+  async applyForDevice(deviceId:string,planId:string,confirmed:boolean):Promise<CameraNetworkResult>{
+    const binding=this.bindings.get(planId);
+    if(binding&&binding.target.id!==deviceId){
+      throw new CameraNetworkError('The preview belongs to a different device.','PLAN_DEVICE_MISMATCH');
+    }
+    return this.apply(planId,confirmed);
+  }
+
   async apply(planId:string,confirmed:boolean):Promise<CameraNetworkResult>{
     const plan=this.plans.get(planId),binding=this.bindings.get(planId);
     if(!plan||!binding)throw new CameraNetworkError('A current preview is required.','PREVIEW_REQUIRED');
@@ -123,7 +142,11 @@ export class CameraNetworkConfigurationService {
       this.guard.assertCurrent(binding,'ONVIF',binding.proposal,plan.credentialId);
       // No current transport supplies authenticated MAC provenance. Never call transport.apply.
       this.guard.beforeWrite(claim);
-    }catch(error){this.states.set(plan.deviceId,'FAILED');this.audit(plan,'DENIED_BEFORE_EFFECT',false);throw error;}
+    }catch(error){
+      if(this.db.getSessionGeneration()===binding.owner)this.states.set(plan.deviceId,'FAILED');
+      this.recordDeniedAttempt(plan,binding);
+      throw error;
+    }
     finally{this.plans.delete(planId);this.bindings.delete(planId);this.guard.close(claim);}
   }
   cancel(deviceId:string){
@@ -135,5 +158,16 @@ export class CameraNetworkConfigurationService {
     }
     this.states.set(deviceId,'IDLE');return accepted;
   }
-  private audit(plan:NetworkPreview,result:string,verified:boolean){appStateDb.logAudit({id:crypto.randomUUID(),timestamp:new Date().toISOString(),category:'PROVISIONING',level:result==='FAILED'?'ERROR':'INFO',message:'Single-camera ONVIF network configuration.',details:{deviceId:plan.deviceId,oldIp:plan.current.ipAddress,newIp:plan.proposed.ipAddress,prefixLength:plan.proposed.prefixLength,gateway:plan.proposed.gateway,protocol:'ONVIF',confirmed:true,result,verified}});this.db.recordConfigurationHistory(plan.deviceId,'Network configuration',result==='SUCCESS'?'SUCCESS':result==='FAILED'?'FAILED':'UNKNOWN',{oldIp:plan.current.ipAddress,newIp:plan.proposed.ipAddress,prefixLength:plan.proposed.prefixLength,verified})}
+  private recordDeniedAttempt(plan:NetworkPreview,binding:CameraPlanBinding):void{
+    const details={oldIp:plan.current.ipAddress,newIp:plan.proposed.ipAddress,
+      prefixLength:plan.proposed.prefixLength,verified:false};
+    appStateDb.logAudit({id:crypto.randomUUID(),timestamp:new Date().toISOString(),category:'PROVISIONING',
+      level:'INFO',message:'Single-camera ONVIF network configuration.',details:{...details,
+        projectId:binding.projectId,deviceId:binding.target.id,gateway:plan.proposed.gateway,
+        protocol:'ONVIF',confirmed:true,result:'DENIED_BEFORE_EFFECT'}});
+    // The application audit has no project owner. Project history must still belong
+    // to the exact preview session, even if the same saved project was reopened.
+    if(this.db.getSessionGeneration()!==binding.owner)return;
+    this.db.recordConfigurationHistory(binding.target.id,'Network configuration','UNKNOWN',details);
+  }
 }

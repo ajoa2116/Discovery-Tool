@@ -1,11 +1,11 @@
 import {ModalViewport} from './ModalViewport.tsx';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Device} from '../../types/index.ts';
 import {BulkCameraConfigurationPlan,CameraConfigurationOperation,cameraModalTargetKey,cameraModalRequestCurrent} from '../../shared/camera_configuration.ts';
 import {BULK_EXECUTABLE_CONFIG_OPERATIONS,bulkCapability} from '../../shared/bulk_capabilities.ts';
 interface Props{projectKey?:string;isOpen:boolean;onClose:()=>void;devices:Device[];onChanged:()=>Promise<void>}
-const api=async(path:string,body?:unknown)=>{
- const response=await fetch('http://localhost:3001'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+const api=async(path:string,body?:unknown,signal?:AbortSignal)=>{
+ const response=await fetch('http://localhost:3001'+path,{method:'POST',signal,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
  const data=await response.json();
  if(!response.ok)throw Error(data.error?.presentation?.message||data.error||'Bulk configuration outcome unavailable.');
  return data;
@@ -16,6 +16,7 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
  const [planState,setPlanState]=useState<{targetKey:string;plan:BulkCameraConfigurationPlan}|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
  const lifetime=useRef(0),request=useRef(0),pending=useRef(false),cancelling=useRef(false);
  const [cancellationPending,setCancellationPending]=useState(false);
+ const planning=useRef<AbortController|null>(null);
  const targetKey=cameraModalTargetKey(projectKey,devices);
   // Hide an obsolete plan in this render, before the invalidation effect runs.
   const plan=planState?.targetKey===targetKey?planState.plan:null;
@@ -27,6 +28,12 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
  const live=useRef({isOpen,targetKey,batchId:plan?.batchId});live.current={isOpen,targetKey,batchId:plan?.batchId};
  useEffect(()=>{lifetime.current++;request.current++;pending.current=false;setBusy(false);setPlan(null);setConfirmed(false);setCancellationPending(false);setMessage('Selection changed or dialog opened: build a new plan.');},[isOpen,targetKey]);
  useEffect(()=>()=>{lifetime.current++;request.current++;live.current.isOpen=false},[]);
+ useLayoutEffect(()=>()=>planning.current?.abort(),[isOpen,targetKey]);
+ const close=()=>{planning.current?.abort();onClose()};
+ const cancelPlanning=()=>{
+  planning.current?.abort();
+  setMessage('Planning cancelled.');
+ };
  const run=async(fn:(current:()=>boolean)=>Promise<void>)=>{
   if(pending.current)return;
   const generation=lifetime.current,revision=++request.current,key=targetKey;
@@ -35,13 +42,21 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
   try{await fn(current)}catch(e){if(current())setMessage((e as Error).message)}
   finally{if(current()){pending.current=false;setBusy(false)}}
  };
+ const requestPlan=async(path:string,current:()=>boolean,body?:unknown)=>{
+  const controller=new AbortController();
+  planning.current=controller;
+  try{
+   const result=await api(path,body,controller.signal);
+   if(!controller.signal.aborted&&current()){setPlan(result);setConfirmed(false)}
+  }catch(error){if(!controller.signal.aborted)throw error}
+  finally{if(planning.current===controller)planning.current=null}
+ };
  const build=()=>run(async current=>{
   setConfirmed(false);
   const ids=[...new Set(devices.map(d=>d.id))];
   if(ids.length<2||ids.length!==devices.length)throw Error('Select at least two unique current devices.');
   const proposal=operation==='DEVICE_NAME'?{deviceName}:operation==='NTP'?{ntp:{fromDhcp,servers:servers.split(',').map(x=>x.trim()).filter(Boolean)}}:operation==='TIME_ZONE'?{timeZone}:{};
-  const result=await api('/api/bulk/configuration/plan',{deviceIds:ids,targetStamps:devices.map(device=>device.cameraReadStamp),operation,proposal});
-  if(current())setPlan(result);
+  await requestPlan('/api/bulk/configuration/plan',current,{deviceIds:ids,targetStamps:devices.map(device=>device.cameraReadStamp),operation,proposal});
  });
  const apply=()=>run(async current=>{
   if(!plan||plan.state!=='READY'||!confirmed||!plan.readyCount||cancellationPending)return;
@@ -62,13 +77,12 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
  };
  const retry=()=>run(async current=>{
   if(!plan||!['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state))return;
-  const result=await api('/api/bulk/configuration/'+plan.batchId+'/retry');
-  if(current()){setPlan(result);setConfirmed(false)}
+  await requestPlan('/api/bulk/configuration/'+plan.batchId+'/retry',current);
  });
  if(!isOpen)return null;
  const terminal=plan&&['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state);
  return <ModalViewport className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"><div className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-xl border bg-white p-4 text-xs dark:bg-slate-900">
-  <header className="flex justify-between"><h2>Bulk Device Configuration</h2><button onClick={onClose}>Close</button></header>
+  <header className="flex justify-between"><h2>Bulk Device Configuration</h2><button onClick={close}>Close</button></header>
   <p>Includes filter-hidden selections. Camera writes are denied: no fresh authenticated matching-MAC source is admitted.</p>
   {!plan&&<div><label>Operation<select disabled={busy} value={operation} onChange={e=>setOperation(e.target.value as CameraConfigurationOperation)}>{BULK_EXECUTABLE_CONFIG_OPERATIONS.map(id=><option key={id} value={id}>{bulkCapability(id)?.label}</option>)}</select></label>
    {operation==='DEVICE_NAME'&&<label>Physical camera hostname<input value={deviceName} onChange={e=>setDeviceName(e.target.value)}/></label>}
@@ -81,8 +95,8 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
     <p>Stored snapshot, not proof of fresh physical identity. Provider: {item.preview?.provider||'Unavailable'}</p>
     <p>Proposal: {item.preview?JSON.stringify(item.preview.proposed):'Unavailable'}</p><p>{item.errors.join('; ')||item.result?.message||item.state}</p></div>)}
    {plan.state==='READY'&&<><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Confirm this displayed plan; blocked devices will not execute.</label><button disabled={busy||!confirmed||!plan.readyCount||cancellationPending} onClick={()=>void apply()}>Apply and Verify</button><button disabled={cancellationPending} onClick={()=>void cancel()}>Request cancellation</button></>}
-   {terminal&&<><button onClick={onClose}>Done</button>{plan.items.some(x=>['FAILED','UNKNOWN','NEEDS_ATTENTION'].includes(x.state))&&<button disabled={busy} onClick={()=>void retry()}>Create fresh retry plan</button>}</>}
+   {terminal&&<><button onClick={close}>Done</button>{plan.items.some(x=>['FAILED','UNKNOWN','NEEDS_ATTENTION'].includes(x.state))&&<button disabled={busy} onClick={()=>void retry()}>Create fresh retry plan</button>}</>}
   </section>}
-  {busy&&<p>Preparing or reconciling a plan…</p>}{message&&<p role="status">{message}</p>}
+  {busy&&<p>Preparing or reconciling a plan…</p>}{busy&&planning.current&&<button onClick={cancelPlanning}>Cancel planning</button>}{message&&<p role="status">{message}</p>}
  </div></ModalViewport>;
 };

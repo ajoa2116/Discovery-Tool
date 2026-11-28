@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {cameraModalTargetKey,cameraModalRequestCurrent} from '../shared/camera_configuration.ts';
+import {CameraModalRequests,cameraModalTargetKey,cameraModalRequestCurrent} from '../shared/camera_configuration.ts';
 // Ownership helpers are tested behaviorally; component wiring checks remain source-only.
 // This does not claim rendered UI validation.
 // Exact reads stay inside APP-012's approved implementation files.
@@ -74,4 +74,92 @@ test('current write denial and terminal retry are disclosed',()=>{
  assert.ok(configuration.includes('Camera writes are denied'));
  assert.ok(configuration.includes("['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state)"));
  assert.ok(network.includes("['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state)"));
+});
+
+test('bulk dialog aborts pre-batch planning on close, invalidation, or explicit cancellation',()=>{
+ assert.ok(configuration.includes('useLayoutEffect(()=>()=>planning.current?.abort(),[isOpen,targetKey])'));
+ assert.ok(configuration.includes('const close=()=>{planning.current?.abort();onClose()}'));
+ assert.ok(configuration.includes('onClick={cancelPlanning}>Cancel planning'));
+ assert.ok(configuration.includes('await api(path,body,controller.signal)'));
+ assert.ok(configuration.includes('await requestPlan(\'/api/bulk/configuration/plan\',current'));
+ assert.ok(configuration.includes("await requestPlan('/api/bulk/configuration/'+plan.batchId+'/retry',current)"));
+});
+
+const singleNetwork=read('components/NetworkConfigModal.tsx');
+test('single network dialog uses the live project target and a fresh mounted lifetime per opening',()=>{
+ assert.ok(app.includes('networkDialog.owner===locationProjectOwnerRef.current'));
+ assert.ok(app.includes('networkDialogMatches.length===1'));
+ assert.ok(app.includes("cameraModalTargetKey('',networkDialogMatches)===networkDialog.targetKey"));
+ assert.ok(app.includes('key={networkDialog.lifetime}'));
+ assert.ok(singleNetwork.includes('mounted.current=false;requests.cancel()'));
+ assert.ok(singleNetwork.includes('requests.run(()=>mounted.current&&(isOwnerCurrent?.()??true)'));
+ assert.ok(singleNetwork.includes("{method,signal,headers:"));
+});
+
+function delayedModalResponse<T>(){
+ let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;
+ const promise=new Promise<T>((ok,fail)=>{resolve=ok;reject=fail});
+ return {promise,resolve,reject};
+}
+
+function dialogOutput(){
+ const state={settings:'',preview:'',error:'',busy:false};
+ return {state,handlers:{
+  start:()=>{state.busy=true;state.error=''},
+  success:(value:{settings:string;preview:string})=>{state.settings=value.settings;state.preview=value.preview},
+  failure:(error:unknown)=>{state.error=String(error)},
+  finish:()=>{state.busy=false},
+ }};
+}
+
+for(const reason of ['project switch','device replacement','revision change','endpoint change'] as const){
+ test('single network ignores a late response after '+reason,async()=>{
+  const requests=new CameraModalRequests(),output=dialogOutput(),selected=target();
+  let project='project-a',live=target();
+  const origin=cameraModalTargetKey(project,[selected]);
+  const ownerCurrent=()=>origin===cameraModalTargetKey(project,[live]);
+  const reply=delayedModalResponse<{settings:string;preview:string}>();
+  const pending=requests.run(ownerCurrent,()=>reply.promise,output.handlers);
+  if(reason==='project switch')project='project-b';
+  if(reason==='device replacement')live.anchor.macAddress='02:00:00:00:00:02';
+  if(reason==='revision change')live.cameraTargetRevision++;
+  if(reason==='endpoint change')live.network.xAddr='http://192.0.2.10/restored';
+  assert.equal(ownerCurrent(),false);
+  reply.resolve({settings:'obsolete settings',preview:'obsolete preview'});
+  await pending;
+  assert.deepEqual(output.state,{settings:'',preview:'',error:'',busy:true});
+ });
+}
+
+for(const outcome of ['success','failure'] as const){
+ test('closing and reopening ignores an old '+outcome+' without clearing the new request loading state',async()=>{
+  const before=new CameraModalRequests(),after=new CameraModalRequests(),output=dialogOutput();
+  const oldReply=delayedModalResponse<{settings:string;preview:string}>();
+  const newReply=delayedModalResponse<{settings:string;preview:string}>();
+  let oldSignal:AbortSignal|undefined,newSignal:AbortSignal|undefined;
+  const old=before.run(()=>true,signal=>{oldSignal=signal;return oldReply.promise},output.handlers);
+  before.cancel();
+  const current=after.run(()=>true,signal=>{newSignal=signal;return newReply.promise},output.handlers);
+  assert.equal(oldSignal?.aborted,true);
+  assert.equal(newSignal?.aborted,false);
+  if(outcome==='success')oldReply.resolve({settings:'obsolete settings',preview:'obsolete plan'});
+  else oldReply.reject(new Error('obsolete request error'));
+  await old;
+  assert.deepEqual(output.state,{settings:'',preview:'',error:'',busy:true});
+  newReply.resolve({settings:'current settings',preview:'current plan'});
+  await current;
+  assert.deepEqual(output.state,{settings:'current settings',preview:'current plan',error:'',busy:false});
+ });
+}
+
+test('a superseded request cannot change settings, preview, errors, or loading after the replacement finishes',async()=>{
+ const requests=new CameraModalRequests(),output=dialogOutput();
+ const oldReply=delayedModalResponse<{settings:string;preview:string}>();
+ let oldSignal:AbortSignal|undefined;
+ const old=requests.run(()=>true,signal=>{oldSignal=signal;return oldReply.promise},output.handlers);
+ await requests.run(()=>true,async()=>({settings:'current settings',preview:'current plan'}),output.handlers);
+ assert.equal(oldSignal?.aborted,true);
+ oldReply.resolve({settings:'obsolete settings',preview:'obsolete plan'});
+ await old;
+ assert.deepEqual(output.state,{settings:'current settings',preview:'current plan',error:'',busy:false});
 });

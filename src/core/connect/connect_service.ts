@@ -5,6 +5,7 @@ import { DeviceDiagnosticEngine } from '../engine/diagnostic_engine.ts';
 import { SiteProjectDatabase, projectDb } from '../storage/project_db.ts';
 import { OSCredentialVault, osVault } from '../storage/vault.ts';
 import { CameraAccessDecision, decideCameraAccess } from '../../shared/camera_access.ts';
+import { vendorCameraOrigin } from '../drivers/camera_driver.ts';
 import { sameIdentity } from '../../shared/identity_policy.ts';
 
 export class ConnectError extends Error { constructor(message: string, public readonly code: string, public readonly accessDecision?:CameraAccessDecision) { super(message); } }
@@ -97,7 +98,20 @@ export class ConnectService {
   async recheck(deviceId: string, signal?: AbortSignal) { const device = this.requireDevice(deviceId); await this.diagnostics.diagnose(device, { signal, isRefresh: true }); const history: ConnectionHistoryEntry = { id: crypto.randomUUID(), timestamp: new Date().toISOString(), mode: 'SYSTEM', url: this.resolve(deviceId).endpoint.url, statusBeforeOpen: device.status, event: 'RECHECK', result: device.status }; device.connectionHistory = [...(device.connectionHistory || []), history].slice(-100); this.database.upsertDevice(device); return { device, resolved: this.resolve(deviceId) }; }
   markFirstLogin(deviceId: string, required: boolean) { const device = this.requireDevice(deviceId); device.activationState = required ? 'PASSWORD_SETUP_REQUIRED' : 'TECHNICIAN_REPORTED_COMPLETE'; if (required) device.connectionHistory = [...(device.connectionHistory || []), { id: crypto.randomUUID(), timestamp: new Date().toISOString(), mode: 'SYSTEM', url: this.resolve(deviceId).endpoint.url, statusBeforeOpen: device.status, event: 'FIRST_LOGIN_REQUIRED' }]; this.database.upsertDevice(device); return device.activationState; }
   safeCredentials(deviceId: string) { const device = this.requireDevice(deviceId); return { selectedCredentialId: this.vault.getAssociation(device.id), references: this.vault.getSafeReferences(device.anchor.vendor) }; }
-  associateCredential(deviceId: string, credentialId: string) { this.requireDevice(deviceId); if (!this.vault.hasCredential(credentialId)) throw new ConnectError('Credential reference not found.', 'CREDENTIAL_NOT_FOUND'); this.vault.associate(deviceId, credentialId); return { deviceId, credentialId }; }
+  associateCredential(deviceId: string, credentialId: string, vendorTargetStamp?: unknown) {
+    const device=this.requireDevice(deviceId);
+    if(!this.vault.hasCredential(credentialId))throw new ConnectError('Credential reference not found.','CREDENTIAL_NOT_FOUND');
+    let approvedStamp:string|undefined;
+    if(vendorTargetStamp!==undefined){
+      const stamp=this.database.getCameraReadStamp(deviceId);
+      if(!stamp||vendorTargetStamp!==stamp||!vendorCameraOrigin(device)){
+        throw new ConnectError('The current camera and HTTPS destination must match the approval.','VENDOR_DESTINATION_NOT_AUTHORIZED');
+      }
+      approvedStamp=stamp;
+    }
+    this.vault.associate(deviceId,credentialId,approvedStamp);
+    return {deviceId,credentialId};
+  }
   async saveCredential(deviceId: string, input: { username?: string; password?: string; remember?: boolean }) { const device = this.requireDevice(deviceId); if (!input.username || !input.password) throw new ConnectError('Username and password are required to save a credential.', 'INVALID_CREDENTIAL'); if (!input.remember) return { remembered: false }; const id = crypto.randomUUID(); await this.vault.saveCredential({ id, label: `${device.technician?.name || device.anchor.vendor} credential`, username: input.username, password: input.password, targetVendor: device.anchor.vendor, deviceIdentity: device.id }); this.vault.associate(device.id, id); return { remembered: true, credentialId: id }; }
   async deleteCredential(deviceId:string,id:string){this.requireDevice(deviceId);await this.vault.deleteCredential(id);return{deleted:true};}
   async updateCredential(deviceId:string,id:string,input:{username?:string;password?:string}){const device=this.requireDevice(deviceId);if(!this.vault.hasCredential(id))throw new ConnectError('Credential reference not found.','CREDENTIAL_NOT_FOUND');return this.vault.saveCredential({id,label:`${device.technician?.name||device.anchor.vendor} credential`,username:input.username||'',password:input.password||'',targetVendor:device.anchor.vendor,deviceIdentity:device.id});}

@@ -1,3 +1,53 @@
+# Current task status — APP-014 Development Checkpoint
+
+**REVIEW_REQUIRED** — the user request "CCTV Discovery Tool — APP-014 Development Checkpoint" authorizes one local checkpoint of the reviewed APP-014 corrections from codex/post-field-corrections-1 at 8bb6aff079b061954e79748077a0802383e1ce36. Scope: the 20 existing tracked modifications and src/server/camera_request_lifetime.ts, including this approval/evidence record. Stage only those exact paths and use the message `checkpoint: APP-014 corrections pending independent validation`. Do not push.
+
+This is preservation, not acceptance or independent validation. Allowed checks are inert file/diff/status inspection, hashes and tracked/staged whitespace checks. No application-code edits, tests, builds, compiler/dependency execution, camera operations or follow-on automation are authorized. Independent correction review, compile-only validation and confined runtime validation remain pending. Phase 18C.7T remains incomplete, camera writes and production access remain denied, all 29 caller obligations remain open, and all ten authority flags in AGENTS.md remain false. The 825-file baseline and 64-file ceiling are unchanged. Earlier task descriptions below are retained historical records.
+# Current task status — APP-014 Vendor Destination Trust
+
+**REVIEW_REQUIRED** — source correction and focused regressions prepared under “CCTV Discovery Tool — APP-014 Vendor Destination Trust”. Verified codex/post-field-corrections-1 at 8bb6aff079b061954e79748077a0802383e1ce36 with the existing unstaged APP-014 work present.
+
+- Scope is vendor destination authorization, credential association and read binding, physical-identity handling, focused tests, and task records.
+- Preserve the vendor read allowlist, ONVIF duplicate and target-revision gates, camera write denial, Phase 18C.7T, all open caller obligations, and all false authority flags. Static checks and test preparation only. No unapproved execution, live operations, commit, or push.
+
+## Retained APP-014 Apply correction status
+
+# Current task status — APP-014 Apply Route and History Ownership
+
+**REVIEW_REQUIRED** — source correction and focused regressions prepared under “CCTV Discovery Tool — APP-014 Apply Route and History Ownership”. Verified codex/post-field-corrections-1 at 8bb6aff079b061954e79748077a0802383e1ce36, empty index, and retained unstaged corrections.
+
+- Scope covers device-specific Apply route identity, network denial history ownership, focused regressions, and task records.
+- Preserve single-use plans, camera write denial, Phase 18C.7T, all 29 open caller obligations, and all false authority flags. Static checks and test preparation only. No unauthorized tests or builds, live operations, commit, or push.
+
+## Retained APP-014 modal response protection status
+
+# Current task status — APP-014 Late Modal Response Protection
+
+**REVIEW_REQUIRED** — source correction and focused regressions prepared under “CCTV Discovery Tool — APP-014 Late Modal Response Protection”. Verified codex/post-field-corrections-1 at 8bb6aff079b061954e79748077a0802383e1ce36, empty index, and retained endpoint replay and cancellation work including the untracked request-lifetime file.
+
+- Scope is the single-camera network dialog, its project/target ownership wiring, focused regressions, and task records. Guard result, error, and loading changes by request ownership.
+- Preserve existing camera and project gates and all prior changes. Static checks and regression preparation only. No unauthorized execution, physical camera operations, commit, or push.
+
+## Retained APP-014 cancellation status
+
+# Current task status — APP-014 Cancellation Ownership Correction
+
+**REVIEW_REQUIRED** — source correction and focused regressions prepared under the user request “CCTV Discovery Tool — APP-014 Cancellation Ownership Correction”. Verified branch codex/post-field-corrections-1, HEAD 8bb6aff079b061954e79748077a0802383e1ce36, empty index, and four retained endpoint replay modifications.
+
+- Scope covers request-scoped network and bulk vendor planning cancellation, the bulk dialog, credential resolution, and focused source regressions.
+- Preserve existing read checks, camera write denial, vendor allowlists, duplicate-IP checks, Phase 18C.7T, 29 open caller obligations and all false authority flags. Static checks and test preparation only. No unauthorized tests or builds, live operations, commit, or push.
+
+## Retained APP-014 endpoint replay status
+
+# Current task status — APP-014 Endpoint Replay Correction
+
+**REVIEW_REQUIRED** — source correction and focused tests prepared under the user request “CCTV Discovery Tool — APP-014 Endpoint Replay Correction”. Verified branch codex/post-field-corrections-1, HEAD 8bb6aff079b061954e79748077a0802383e1ce36, and a clean index and working tree.
+
+- Scope covers the project store target revision lifecycle, discovery and reverification update paths, selection validation, focused regression tests, and task records.
+- Preserve session and identity checks, camera write denial, ONVIF duplicate checks, Phase 18C.7T restrictions, all 29 caller obligations and false authority flags. Static checks and test preparation only. No test or build execution outside approved confinement, live camera operations, commit, or push.
+
+## Retained APP-014 ONVIF correction status
+
 # Current task status — APP-014 ONVIF Address-Ambiguity Correction
 
 **REVIEW_REQUIRED** — source correction and regression tests prepared under the user request “CCTV Discovery Tool — APP-014 ONVIF Address-Ambiguity Correction”. Verified branch codex/post-field-corrections-1, HEAD a93c3389ea6991d8266fd39e2f0e91b32a0afb12, empty index, and exactly 19 retained tracked modifications.

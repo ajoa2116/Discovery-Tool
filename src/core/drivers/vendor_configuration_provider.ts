@@ -1,16 +1,16 @@
-import { checkCameraReadCredential, denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
+import { CameraSafetyError, checkCameraReadCredential, checkVendorReadCredential, denyUnverifiedCameraWrite } from '../network/camera_operation_guard.ts';
 import { canonicalMac } from '../../shared/identity_policy.ts';
 import { Device } from '../../types/index.ts';
 import { CameraCapability,CameraConfigurationOperation,CameraConfigurationProposal } from '../../shared/camera_configuration.ts';
 import { CameraConfigurationError,CameraConfigurationProvider,OnvifDeviceConfigurationProvider } from '../network/camera_configuration_service.ts';
-import { CameraDriverError,CameraDriverResolver,CameraVendorDriver,DriverCapabilityState } from './camera_driver.ts';
+import { CameraDriverError,CameraDriverResolver,CameraVendorDriver,DriverCapabilityState,vendorCameraOrigin } from './camera_driver.ts';
 import { HikvisionIsapiDriver } from './hikvision.ts';
 import { DahuaDriver } from './dahua.ts';
 import { HanwhaSunapiDriver } from './hanwha.ts';
 import { AxisDriver } from './axis.ts';
 const operations:CameraConfigurationOperation[]=['DEVICE_NAME','NTP','TIME_ZONE','ONVIF_ENABLE','REBOOT','PASSWORD'];
 const state=(value:DriverCapabilityState):CameraCapability['state']=>value==='SUPPORTED'?'SUPPORTED':value==='REQUIRES_AUTHENTICATION'?'REQUIRES_AUTHENTICATION':value==='TRANSPORT_UNAVAILABLE'?'TRANSPORT_UNAVAILABLE':value==='UNKNOWN'?'UNKNOWN':'UNSUPPORTED';
-const normalized=(error:unknown)=>{if(error instanceof CameraConfigurationError)return error;if(error instanceof CameraDriverError){const code=error.code==='AUTHENTICATION_FAILED'?'UNAUTHORIZED':error.code;return new CameraConfigurationError(error.message,code)}return new CameraConfigurationError('Vendor provider failed.','VENDOR_ERROR')};
+const normalized=(error:unknown)=>{if(error instanceof CameraConfigurationError)return error;if(error instanceof CameraDriverError||error instanceof CameraSafetyError){const code=error.code==='AUTHENTICATION_FAILED'?'UNAUTHORIZED':error.code;return new CameraConfigurationError(error.message,code)}return new CameraConfigurationError('Vendor provider failed.','VENDOR_ERROR')};
 type Observation=Awaited<ReturnType<CameraConfigurationProvider['inspect']>>;
 function requireObservation(provider:CameraConfigurationProvider,id:string,result:Observation):object {
   if(!result.inspectionToken||operations.some(operation=>provider.writeBinding?.(id,operation)!==result.inspectionToken))
@@ -29,9 +29,11 @@ export class VendorCameraConfigurationProvider implements CameraConfigurationPro
     const selection=this.resolver.resolve(device);
     if(!selection.driver)return{inspectionToken:inspection,capabilities:operations.map(operation=>({operation,state:'UNSUPPORTED' as const,detail:'Vendor support not available.',editable:false})),values:{},providers:Object.fromEntries(operations.map(o=>[o,selection.provider]))};
     try {
-      checkCameraReadCredential(credential);
+      const origin=vendorCameraOrigin(device);
+      checkVendorReadCredential(credential,origin);
       const result=await selection.driver.inspect(device,credential,signal);
       if(signal?.aborted)throw new CameraConfigurationError('Inspection cancelled.','CANCELLED');
+      checkVendorReadCredential(credential,origin);
       if(this.inspections.get(device.id)!==inspection)throw new CameraConfigurationError('Provider inspection was superseded.','PROVIDER_CHANGED');
       this.resolver.confirm(device,selection.driver,result.identity);this.enrich(device,result.identity,selection.driver.label);
       const caps=selection.driver.capabilities();
@@ -47,7 +49,7 @@ export class VendorCameraConfigurationProvider implements CameraConfigurationPro
   async apply(_device:Device,_credential:{username:string;password:string},_operation:CameraConfigurationOperation,_proposal:CameraConfigurationProposal,_signal?:AbortSignal):Promise<void>{denyUnverifiedCameraWrite()}
   async verify(device:Device,credential:{username:string;password:string},operation:CameraConfigurationOperation,proposal:CameraConfigurationProposal,signal?:AbortSignal){
     const driver=this.selected.get(`${device.id}:${operation}`);if(!driver)return false;
-    try{return await driver.verify(device,credential,operation,proposal,signal)}catch(error){throw normalized(error)}
+    try{checkVendorReadCredential(credential,vendorCameraOrigin(device));return await driver.verify(device,credential,operation,proposal,signal)}catch(error){throw normalized(error)}
   }
   private enrich(device:Device,identity:{manufacturer?:string;model?:string;serial?:string;firmware?:string;macAddress?:string;hostname?:string},label:string){
     if(identity.manufacturer)device.anchor.vendor=identity.manufacturer;
@@ -55,7 +57,7 @@ export class VendorCameraConfigurationProvider implements CameraConfigurationPro
     if(identity.serial)device.anchor.serialNumber=identity.serial;
     if(identity.firmware)device.anchor.firmwareVersion=identity.firmware;
     if(identity.macAddress&&!device.anchor.macAddress)device.anchor.macAddress=canonicalMac(identity.macAddress);
-    device.manufacturerParams={...device.manufacturerParams,activeDriver:label,driverEvidence:'Authenticated vendor identity response'};
+    device.manufacturerParams={...device.manufacturerParams,activeDriver:label,driverEvidence:'Vendor-reported identity matched stored evidence'};
   }
 }
 export class PreferredCameraConfigurationProvider implements CameraConfigurationProvider {
