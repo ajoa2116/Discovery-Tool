@@ -1,3 +1,13 @@
+# Current task status — APP-014 Regression Authorization Record
+
+**REVIEW_REQUIRED** — The operator request “CCTV Discovery Tool — APP-014 Regression Authorization Record” approves the bounded regression scope below and authorizes updating only `TASKS.md` in this step.
+
+- **Task:** `app014-authenticated-vendor-redirect` on `codex/post-field-corrections-1` at `6111d75de0456757bc1a1c8317009a0938b8babb`. The sole proposed implementation file is `src/test/bulk_target_lifecycle.test.ts` and the sole permitted implementation operation is `UpdateExistingFile`. Preserve all existing tests, imports, and production code.
+- **Objective and acceptance:** Add one parameterized regression for a cross-origin redirect after an authenticated vendor-read retry for Basic and Digest. Use synthetic credentials and a recording transport. Require exactly two mocked GET requests to the approved origin with manual redirect handling, Authorization only on the retry, and `REDIRECT_DENIED` with no third request.
+- **Admission evidence:** The automated regression passed mock admission. The candidate has not been applied and the CCTV regression has not been executed.
+- **Authority and next gates:** This record grants no authority to activate the live writer, edit the test file, execute tests, stage or commit, or perform camera, network, runtime, or production operations. A separately authorized clean checkpoint of this record must precede refreshed admission, separate live-apply and exact-diff approval, and the required fresh-context review.
+- **Preserved restrictions:** Phase 18C.7T remains incomplete and its restrictions remain unchanged. All 29 caller obligations remain open and all ten authority flags in `AGENTS.md` remain false.
+
 # Current task status — APP-014 Development Checkpoint
 
 **REVIEW_REQUIRED** — the user request "CCTV Discovery Tool — APP-014 Development Checkpoint" authorizes one local checkpoint of the reviewed APP-014 corrections from codex/post-field-corrections-1 at 8bb6aff079b061954e79748077a0802383e1ce36. Scope: the 20 existing tracked modifications and src/server/camera_request_lifetime.ts, including this approval/evidence record. Stage only those exact paths and use the message `checkpoint: APP-014 corrections pending independent validation`. Do not push.
