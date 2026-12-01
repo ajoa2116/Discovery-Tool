@@ -163,3 +163,29 @@ test('a superseded request cannot change settings, preview, errors, or loading a
  await old;
  assert.deepEqual(output.state,{settings:'current settings',preview:'current plan',error:'',busy:false});
 });
+
+test('bulk modal discards a stale response after cameraReadStamp changes', async () => {
+  const device = { ...target(), cameraReadStamp: 'stamp-a' };
+  const project = 'project-a';
+  const capturedKey = cameraModalTargetKey(project, [device]);
+  const owner = { targetKey: capturedKey, generation: 1, request: 2 };
+  const live = { isOpen: true, targetKey: capturedKey, generation: 1, request: 2 };
+  const isCurrent = () => cameraModalRequestCurrent(owner, live);
+  assert.strictEqual(isCurrent(), true);
+
+  const delayed = delayedModalResponse<{ settings: string; preview: string }>();
+  let output: { settings: string; preview: string } | null = null;
+  const continuation = delayed.promise.then(value => {
+    if (isCurrent()) {
+      output = value;
+    }
+  });
+
+  device.cameraReadStamp = 'stamp-b';
+  live.targetKey = cameraModalTargetKey(project, [device]);
+  assert.notStrictEqual(live.targetKey, capturedKey);
+  assert.strictEqual(isCurrent(), false);
+  delayed.resolve({ settings: 'settings-a', preview: 'preview-a' });
+  await continuation;
+  assert.strictEqual(output, null);
+});

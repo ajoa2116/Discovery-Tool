@@ -1,4 +1,64 @@
-# Current task status — APP-014 Regression Authorization Record
+# Current task status — Four Undefined-String Diagnostics
+
+**REVIEW_REQUIRED** — The operator request “CCTV Discovery Tool — Level 2 Development / Resolve Four Undefined-String Diagnostics” authorizes correction of four TS2345 diagnostics, project-wide no-emit validation, applicable focused mocked tests, and this task record.
+
+- Baseline is branch **codex/post-field-corrections-1** at **3a62d488969d4e6c5e1a738d998c61dc9d8348a7**, with 106 no-emit diagnostics, an empty staged diff, and nine existing unstaged modifications. Preserve existing source and test bytes and the task history below.
+- Scope is src/core/drivers/hikvision.ts and src/core/network/camera_network_service.ts. Narrow the optional NTP server and gateway where they are serialized. Preserve existing payload behavior and unconditional write denial without unsafe casts or new fallback values.
+- No live camera or network operations, security changes, dependency installs, commits, or pushes. APP-014 remains **REVIEW_REQUIRED**. Preserve the Phase 18C.7T restrictions, all 29 outstanding caller obligations, and all ten false authority flags.
+
+- Hikvision now narrows the optional NTP server when forming its address elements. The ONVIF network transport narrows the optional gateway before forming the default-gateway request. The existing addressing heuristic, empty hostname behavior, absent gateway handling, XML escaping, and write-denial calls were preserved.
+- Fresh project-wide TypeScript 5.9.3 no-emit checks dropped from 106 to 102 diagnostics. All four targeted TS2345 diagnostics were removed and the remaining diagnostic lines match exactly. The full check still exits 2 from the existing bulk execution and older success-path fixture diagnostics.
+- Eight existing focused mocked tests passed with process-local network calls disabled. Six Hikvision and one ONVIF network write case denied before transport. One ONVIF network read case rejected a redirect after a single injected mock response. No test files were changed.
+- An independent fresh-context review passed with no material findings. The review checked both source diffs, existing payload and denial contracts, mock coverage and Git scope. Reviewed SHA-256 prefixes are Hikvision 14552FDC5A01 and ONVIF network transport 908F91212584. Awaiting operator acceptance.
+
+# Retained task record — Application-Wide TypeScript Build Reliability
+
+**REVIEW_REQUIRED** — The operator request “CCTV Discovery Tool — Level 2 Development / Application-Wide TypeScript Build Reliability” authorizes one bounded typing group, existing local no-emit compilation and safe focused mocks, and this task record.
+
+- Baseline is branch **codex/post-field-corrections-1** at **3a62d488969d4e6c5e1a738d998c61dc9d8348a7**, empty staged diff, and six existing unstaged modifications. Retain all previous file contents and task history.
+- Restrict this group to type annotations for request-building locals in src/core/drivers/axis.ts, src/core/drivers/dahua.ts, and src/core/drivers/hanwha.ts. Existing branches, HTTP payloads, and fail-closed guards are part of the runtime preservation check. Retain compiler settings, package manifests, and dependencies.
+- Validate by comparing fresh project-wide no-emit diagnostics before and after, comparing transpiled JavaScript without running it, and exercising only the existing affected vendor-denial cases with mock transports. No camera, network, or Windows adapter operations. APP-014 remains **REVIEW_REQUIRED**. Preserve Phase 18C.7T restrictions, all 29 open obligations, and all ten false authority flags. No commits or pushes.
+
+- Project-wide TypeScript 5.9.3 no-emit diagnostics decreased from 112 to 106. No diagnostics were added. Exactly three TS7034 and three TS7005 diagnostics were removed, two per driver. Axis now explicitly types its form values as Record<string, string>. Dahua and Hanwha type their path locals as strings. The emitted JavaScript strings from both revisions matched exactly for all three files and were compared in memory.
+- Remaining bulk fail-closed diagnostics total 102 across the execution bodies and older success-path fixtures (bulk_reip.ts 40, camera_configuration_service.ts 34, bulk_network_configuration.test.ts 14, bulk_scope.test.ts 11, camera_configuration.test.ts 3). Another four diagnostics involve possibly undefined string inputs (hikvision.ts 3 and camera_network_service.ts 1). Remaining codes are TS2339 (70), TS18048 (14), TS7006 (14), TS2345 (6), and TS2351 (2). There were no missing dependency or compiler-configuration diagnostics. The full no-emit command still exits 2.
+- Eighteen existing focused Axis, Dahua, and Hanwha denial cases passed with injected mock transports and process-local network calls disabled. All reported zero transport calls. No tests were edited.
+- An independent fresh-context review passed with no material findings. The reviewer checked the three annotation-only diffs, the unchanged denial guard and mock contract, Git scope, and protected file bytes. Reviewed SHA-256 prefixes are Axis 8706523CA4C8, Dahua 4150AE3F54C7, and Hanwha 74DFC74B2E4B. Awaiting operator acceptance.
+
+# Retained task record — Bulk Re-IP Cancellation Ownership
+
+**REVIEW_REQUIRED** — The operator request “CCTV Discovery Tool — Level 2 Development / Bulk Re-IP Cancellation Ownership” authorizes this task record, the bulk re-IP modal fix, the existing mocked bulk-actions regression, in-scope corrections, focused no-emit compilation, and the targeted loopback-only browser run with installed tooling.
+
+- Baseline is branch **codex/post-field-corrections-1** at **3a62d488969d4e6c5e1a738d998c61dc9d8348a7**. The staged diff is empty. Preserve the five existing modifications, including the bulk device configuration regression within src/test/browser/bulk_actions.cjs and the task history below.
+- Edit only src/ui/components/BulkReIpModal.tsx, src/test/browser/bulk_actions.cjs, and this task record. An in-flight cancellation from batch A must not suppress cancellation of batch B after the target changes. Stale completion must not publish state or errors or release the new lock. A terminal state requires a current authoritative status response.
+- Validate with synthetic delayed A and B replies, no Apply calls or live re-IP. No dependency installation, Windows adapter modification, security-control changes, commits, or pushes. APP-014 remains **REVIEW_REQUIRED**. Phase 18C.7T restrictions, all 29 open caller obligations, and all ten false authority flags remain in force.
+
+- Implementation replaces the modal-wide lock with an owner bound to target key, generation, and batch ID. Stale replies cannot start a status request, publish plan state or errors, or clear another cancellation. A current status response can establish the terminal batch state.
+- Focused TypeScript 5.9.3 no-emit compilation had zero diagnostics. The loopback-only mocked bulk-actions fixture passed 43 assertions with zero failures or skips, including five new re-IP assertions. With the original modal served from memory, batch B's cancellation request timed out while A was held. The runs used installed Playwright Core 1.57.0 and Edge, exercised no Apply route, and removed their owned scratch resources. The project-wide compiler was outside this focused run.
+- A foreground fresh-context reviewer independently checked the modal, fixture, shared ownership helper, status contract, and Git scope. Review passed with no material findings. Reviewed modal SHA-256 begins 64C55588EE22 and fixture SHA-256 begins 2CAEE4718037. The stale error and target-change-during-status-read paths were checked in source. Awaiting operator acceptance.
+
+# Retained task record — Bulk Configuration Cancellation Ownership
+
+**BLOCKED** — The operator request “CCTV Discovery Tool — Level 2 Development Session / Bulk Cancellation Ownership Fix” authorizes the modal fix, its mocked browser regression, routine corrections within those two files, compile-only and targeted mocked-browser validation within their existing confinement requirements, and this task record.
+
+- Baseline is branch **codex/post-field-corrections-1** at **3a62d488969d4e6c5e1a738d998c61dc9d8348a7**, with no staged or untracked changes. Preserve the retained read-stamp authorization and the existing changes in src/test/bulk_target_lifecycle.test.ts and src/test/bulk_selection_contract.test.ts.
+- Edit only src/ui/components/BulkDeviceConfigurationModal.tsx, src/test/browser/bulk_actions.cjs, and this task record. Scope cancellation ownership to target key, modal generation, and batch ID. Suppress duplicate requests for the current owner and allow only the owning request to release the lock. Acknowledgement does not establish terminal state.
+- Acceptance requires a synthetic browser case where cancellation for batch B starts while batch A's reply is held. A's late reply must leave B's cancellation lock and message intact. Compile-only validation emits no files. Browser validation uses synthetic camera/API data and no Apply operation. Stop on unexpected baseline changes, required out-of-scope edits, live-device access, or security or architecture decisions.
+- APP-014 remains **REVIEW_REQUIRED**. Preserve Phase 18C.7T restrictions, all 29 open caller obligations and all ten false authority flags. No production security changes, adapter changes, signing, packaging, deployment, commits, or pushes.
+
+- Implementation and mocked regression are in the worktree. Focused modal no-emit compilation, browser-fixture syntax and Git whitespace checks passed. Project-wide no-emit compilation reports 112 identical diagnostics with the original and updated modal. Browser execution stopped at startup because the local Playwright driver could not be resolved. Runtime results and independent review are pending.
+
+# Retained authorization record — APP-014 Read-Stamp Regression Authorization Record
+
+**PENDING_APPROVAL** — `bulk-modal-read-stamp-regression`. The operator request “CCTV Discovery Tool — Read-Stamp Authorization Record” authorizes only this `TASKS.md` update and replacement of the current slot. The regression remains pending separate application approval. APP-014 remains **REVIEW_REQUIRED**.
+
+- **Repository and starting baseline.** `ajoa2116/Discovery-Tool` at `C:\Users\omarc\Documents\Discovery-Tool`, branch `codex/post-field-corrections-1`, HEAD `3a62d488969d4e6c5e1a738d998c61dc9d8348a7`, empty staged diff and no untracked files. Preserve the sole pre-existing worktree exception, unstaged `src/test/bulk_target_lifecycle.test.ts`, at SHA-256 `D63019603A3D1E24A35F4DB520868461ADA00E89DCAA202792B74CD86BBA73F1`.
+- **Target and operation.** One `UpdateExistingFile` operation on `src/test/bulk_selection_contract.test.ts`. Append only `bulk modal discards a stale response after cameraReadStamp changes`. Use the existing fixture, deferred response, and ownership helpers. Assert that ownership starts current, changing the read stamp changes the target key and invalidates the captured owner, and the delayed settings and preview never reach the output. Preserve existing bytes, line endings, imports, tests, and production code.
+- **Exact SHA-256 bindings.** Original target `6572D09777D40587F8BC996EF084A8DE48244A0B32496753561509B64A731449`. Full replacement file `68AF8D9CD045E410C44C3E3A3EF72E6370D91D6C52C59ED38E4B82BBD81D6A6E`. Exact `candidate.diff` `2D3A9466A22C2D42CFC7690F6BB1E1B79E928CEBE653176A786993F50F53C98D`.
+- **Evidence and provenance.** Retain the proposal evidence at `C:\Users\omarc\AppData\Local\CctvSimpleHandoff\level2-proposal-ebda40894a6a42228809e035fc04b1c0`. The preparation record reports exit code `0` and marks independent Windows process corroboration `UNVERIFIED`. Independent process attribution remains unresolved. This limitation does not establish that the submission failed.
+- **Application gates.** Require separate explicit operator approval to apply the exact diff, followed by single-use writer admission bound to the then-current repository baseline, target, operation, replacement hash, and diff hash. Reverify the index, worktree exception, and artifact bindings before application. Stop on any mismatch, including a baseline change caused by recording or checkpointing this entry. Require a fresh-context, read-only independent review after each authorized write, including this tracker write and any later target write, before further work. Compile-only validation and confined runtime validation each require their own explicit authorization.
+- **Preserved restrictions.** APP-014 remains `REVIEW_REQUIRED`. Phase 18C.7T remains incomplete and its security restrictions remain in force. Preserve all 29 unresolved caller obligations, all ten false authority flags in `AGENTS.md`, the 825-file backend baseline, and the 64-file ceiling. This record grants no writer, journal, staging, commit, push, camera, network, or production authority.
+
+# Retained authorization record — APP-014 Regression Authorization Record
 
 **REVIEW_REQUIRED** — The operator request “CCTV Discovery Tool — APP-014 Regression Authorization Record” approves the bounded regression scope below and authorizes updating only `TASKS.md` in this step.
 
@@ -196,3 +256,7 @@ Only TASKS.md and TASK_RESULTS.md changed; 17 implementation/driver files unchan
 ## CCTV-APP-012 Amendment B — IN_PROGRESS
 
 Explicit user approval "CCTV-APP-012 — AMENDMENT B FAIL-CLOSED SAFETY IMPLEMENTATION" resolves the previous evidence blocker by authorizing the coordinated architecture with unsupported camera writes denied. The original 12 implementation files, five Amendment A driver files, four create-new paths and two trackers remain the entire scope. Preserve all preceding approvals, blocker evidence and history. No test/build/runtime/live-provider execution or agent dispatch. Implementation, prepared mock-only tests and source-level consistency review only; no independent PASS or user acceptance inferred. Missing authenticated MAC provenance must deny camera-changing calls, never be synthesized. Pair/discovery/replacement semantics remain unchanged. Stop at REVIEW_REQUIRED or material security/scope blocker.
+
+# Read-stamp one-shot application authorization
+Operator-Approval-Ref: read-stamp-20261129-5bcb2688b4da44ddbf760d06635b7c14
+APPROVED UpdateExistingFile bulk-modal-read-stamp-regression src/test/bulk_selection_contract.test.ts 3a62d488969d4e6c5e1a738d998c61dc9d8348a7 6572D09777D40587F8BC996EF084A8DE48244A0B32496753561509B64A731449 68AF8D9CD045E410C44C3E3A3EF72E6370D91D6C52C59ED38E4B82BBD81D6A6E 2D3A9466A22C2D42CFC7690F6BB1E1B79E928CEBE653176A786993F50F53C98D

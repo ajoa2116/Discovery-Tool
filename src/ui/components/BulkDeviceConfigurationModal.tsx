@@ -1,7 +1,7 @@
 import {ModalViewport} from './ModalViewport.tsx';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Device} from '../../types/index.ts';
-import {BulkCameraConfigurationPlan,CameraConfigurationOperation,cameraModalTargetKey,cameraModalRequestCurrent} from '../../shared/camera_configuration.ts';
+import {BulkCameraConfigurationPlan,CameraConfigurationOperation,cameraModalTargetKey,cameraModalRequestCurrent,type CameraModalRequestOwner} from '../../shared/camera_configuration.ts';
 import {BULK_EXECUTABLE_CONFIG_OPERATIONS,bulkCapability} from '../../shared/bulk_capabilities.ts';
 interface Props{projectKey?:string;isOpen:boolean;onClose:()=>void;devices:Device[];onChanged:()=>Promise<void>}
 const api=async(path:string,body?:unknown,signal?:AbortSignal)=>{
@@ -14,8 +14,9 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
  const [operation,setOperation]=useState<CameraConfigurationOperation>('NTP');
  const [deviceName,setDeviceName]=useState(''),[servers,setServers]=useState(''),[fromDhcp,setFromDhcp]=useState(false),[timeZone,setTimeZone]=useState('UTC');
  const [planState,setPlanState]=useState<{targetKey:string;plan:BulkCameraConfigurationPlan}|null>(null),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
- const lifetime=useRef(0),request=useRef(0),pending=useRef(false),cancelling=useRef(false);
- const [cancellationPending,setCancellationPending]=useState(false);
+ const lifetime=useRef(0),request=useRef(0),pending=useRef(false),cancellationOwner=useRef<CameraModalRequestOwner|null>(null);
+ const [cancellation,setCancellation]=useState<'idle'|'pending'|'settled'>('idle');
+ const cancellationPending=cancellation!=='idle';
  const planning=useRef<AbortController|null>(null);
  const targetKey=cameraModalTargetKey(projectKey,devices);
   // Hide an obsolete plan in this render, before the invalidation effect runs.
@@ -26,7 +27,7 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
     return next?{targetKey,plan:next}:null;
   });
  const live=useRef({isOpen,targetKey,batchId:plan?.batchId});live.current={isOpen,targetKey,batchId:plan?.batchId};
- useEffect(()=>{lifetime.current++;request.current++;pending.current=false;setBusy(false);setPlan(null);setConfirmed(false);setCancellationPending(false);setMessage('Selection changed or dialog opened: build a new plan.');},[isOpen,targetKey]);
+ useEffect(()=>{lifetime.current++;request.current++;pending.current=false;setBusy(false);setPlan(null);setConfirmed(false);cancellationOwner.current=null;setCancellation('idle');setMessage('Selection changed or dialog opened: build a new plan.');},[isOpen,targetKey]);
  useEffect(()=>()=>{lifetime.current++;request.current++;live.current.isOpen=false},[]);
  useLayoutEffect(()=>()=>planning.current?.abort(),[isOpen,targetKey]);
  const close=()=>{planning.current?.abort();onClose()};
@@ -65,15 +66,25 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
   if(current()){setPlan(result);await onChanged()}
  });
  const cancel=async()=>{
-  if(!plan||cancelling.current)return;
-  const generation=lifetime.current,key=targetKey,batchId=plan.batchId;
-  cancelling.current=true;setCancellationPending(true);setConfirmed(false);
-  const current=()=>cameraModalRequestCurrent({targetKey:key,generation,batchId},{...live.current,generation:lifetime.current,request:request.current});
+  if(!plan||cancellationPending)return;
+  const {batchId}=plan;
+  const owner={targetKey,generation:lifetime.current,batchId};
+  const isCurrent=(candidate:CameraModalRequestOwner)=>cameraModalRequestCurrent(candidate,{...live.current,generation:lifetime.current,request:request.current});
+  const active=cancellationOwner.current;
+  if(!isCurrent(owner)||(active&&isCurrent(active)))return;
+  cancellationOwner.current=owner;
+  setCancellation('pending');setConfirmed(false);
+  const current=()=>cancellationOwner.current===owner&&isCurrent(owner);
   try{
    const receipt=await api('/api/bulk/configuration/'+batchId+'/cancel');
    if(current())setMessage(receipt.cancelled?'Cancellation requested. In-flight effects and final cancellation are not independently confirmed. Close this view before preparing a fresh plan.':'Cancellation was not confirmed. Review Tasks before retrying.');
   }catch(e){if(current())setMessage('Cancellation outcome unavailable. Review Tasks before retrying.')}
-  finally{cancelling.current=false}
+  finally{
+   if(cancellationOwner.current===owner){
+    cancellationOwner.current=null;
+    if(isCurrent(owner))setCancellation('settled');
+   }
+  }
  };
  const retry=()=>run(async current=>{
   if(!plan||!['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state))return;
@@ -94,7 +105,7 @@ export const BulkDeviceConfigurationModal:React.FC<Props>=({isOpen,onClose,devic
    {plan.items.map(item=><div key={item.deviceId}><strong>{item.name}</strong><p>Planned ID: {item.preview?.targetSnapshot?.id||item.deviceId} · MAC: {item.preview?.targetSnapshot?.mac||'Unavailable'} · Planned IP: {item.preview?.targetSnapshot?.address||'Unavailable'}</p>
     <p>Stored snapshot, not proof of fresh physical identity. Provider: {item.preview?.provider||'Unavailable'}</p>
     <p>Proposal: {item.preview?JSON.stringify(item.preview.proposed):'Unavailable'}</p><p>{item.errors.join('; ')||item.result?.message||item.state}</p></div>)}
-   {plan.state==='READY'&&<><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Confirm this displayed plan; blocked devices will not execute.</label><button disabled={busy||!confirmed||!plan.readyCount||cancellationPending} onClick={()=>void apply()}>Apply and Verify</button><button disabled={cancellationPending} onClick={()=>void cancel()}>Request cancellation</button></>}
+   {plan.state==='READY'&&<><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Confirm this displayed plan; blocked devices will not execute.</label><button disabled={busy||!confirmed||!plan.readyCount||cancellationPending} onClick={()=>void apply()}>Apply and Verify</button><button aria-busy={cancellation==='pending'} disabled={cancellationPending} onClick={()=>void cancel()}>Request cancellation</button></>}
    {terminal&&<><button onClick={close}>Done</button>{plan.items.some(x=>['FAILED','UNKNOWN','NEEDS_ATTENTION'].includes(x.state))&&<button disabled={busy} onClick={()=>void retry()}>Create fresh retry plan</button>}</>}
   </section>}
   {busy&&<p>Preparing or reconciling a plan…</p>}{busy&&planning.current&&<button onClick={cancelPlanning}>Cancel planning</button>}{message&&<p role="status">{message}</p>}

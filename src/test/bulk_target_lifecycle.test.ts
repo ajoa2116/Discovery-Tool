@@ -83,6 +83,23 @@ for(const challenge of ['Basic realm="synthetic"','Digest realm="synthetic", non
   let calls=0;const transport=new BoundedFetchTransport((async(_url,init)=>{calls++;assert.equal(init?.redirect,'manual');return calls===1?new Response('',{status:401,headers:{'www-authenticate':challenge}}):new Response('',{status:302,headers:{Location:'/axis-cgi/restart.cgi'}})}) as typeof fetch);
   await assert.rejects(transport.request(readRequest()),errorCode('REDIRECT_DENIED'));assert.equal(calls,2);
  });
+ test(challenge.split(' ')[0]+' authenticated vendor retry denies a cross-origin redirect',async()=>{
+  const request=readRequest(),approvedUrl=request.url.href;
+  const calls:Array<{url:string;method:string|undefined;redirect:RequestRedirect|undefined;authorization:string|null}>=[];
+  const transport=new BoundedFetchTransport((async(url,init)=>{
+   calls.push({url:String(url),method:init?.method,redirect:init?.redirect,authorization:new Headers(init?.headers).get('Authorization')});
+   return calls.length===1
+    ?new Response('',{status:401,headers:{'www-authenticate':challenge}})
+    :new Response('',{status:302,headers:{Location:'https://192.0.2.99/ISAPI/System/deviceInfo'}});
+  }) as typeof fetch);
+  await assert.rejects(transport.request(request),errorCode('REDIRECT_DENIED'));
+  assert.deepEqual(calls.map(({url,method,redirect})=>({url,method,redirect})),[
+   {url:approvedUrl,method:'GET',redirect:'manual'},
+   {url:approvedUrl,method:'GET',redirect:'manual'},
+  ]);
+  assert.equal(calls[0].authorization,null);
+  assert.ok(calls[1].authorization?.startsWith(challenge.split(' ')[0]+' '));
+ });
 }
 test('initial redirect never schedules a redirected transmission',async()=>{
  let calls=0;const transport=new BoundedFetchTransport((async(_url,init)=>{calls++;assert.equal(init?.redirect,'manual');return new Response('',{status:307,headers:{Location:'http://192.0.2.99/cgi-bin/magicBox.cgi?action=reboot'}})}) as typeof fetch);

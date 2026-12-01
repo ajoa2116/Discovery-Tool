@@ -3,7 +3,7 @@ import { requestJson } from '../bounded_request.ts';
 import React,{useEffect,useState,useRef}from'react';
 import { Device } from '../../types/index.ts';
 import { BulkNetworkPlan } from '../../shared/bulk_reip.ts';
-import { cameraModalTargetKey,cameraModalRequestCurrent } from '../../shared/camera_configuration.ts';
+import { cameraModalTargetKey,cameraModalRequestCurrent,type CameraModalRequestOwner } from '../../shared/camera_configuration.ts';
 import { X, Network, CheckCircle, AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
 
 interface Props{projectKey?:string;isOpen:boolean;onClose:()=>void;selectedDevices:Device[];onProjectChanged:()=>Promise<void>}
@@ -11,7 +11,7 @@ const api=async(path:string,options?:RequestInit)=>{const response=await fetch(`
 
 export const BulkReIpModal:React.FC<Props>=({isOpen,onClose,selectedDevices,onProjectChanged,projectKey=''})=>{
   const[startIp,setStartIp]=useState('192.168.1.101'),[prefix,setPrefix]=useState(24),[gateway,setGateway]=useState('192.168.1.1'),[dhcp,setDhcp]=useState(false),[planState,setPlanState]=useState<{targetKey:string;plan:BulkNetworkPlan}|null>(null),[manualTargets,setManualTargets]=useState<Record<string,string>>({}),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  const lifetime=useRef(0),request=useRef(0),busyRef=useRef(false),cancelling=useRef(false);
+  const lifetime=useRef(0),request=useRef(0),busyRef=useRef(false),cancellationOwner=useRef<CameraModalRequestOwner|null>(null);
   const targetKey=cameraModalTargetKey(projectKey,selectedDevices);
   // Hide an obsolete plan in this render, before the invalidation effect runs.
   const plan=planState?.targetKey===targetKey?planState.plan:null;
@@ -21,7 +21,7 @@ export const BulkReIpModal:React.FC<Props>=({isOpen,onClose,selectedDevices,onPr
     return next?{targetKey,plan:next}:null;
   });
   const live=useRef({isOpen,targetKey,batchId:plan?.batchId});live.current={isOpen,targetKey,batchId:plan?.batchId};
-  useEffect(()=>{lifetime.current++;request.current++;busyRef.current=false;setBusy(false);setPlan(null);setConfirmed(false);setManualTargets({});},[isOpen,targetKey]);
+  useEffect(()=>{lifetime.current++;request.current++;busyRef.current=false;cancellationOwner.current=null;setBusy(false);setPlan(null);setConfirmed(false);setManualTargets({});},[isOpen,targetKey]);
   useEffect(()=>{return()=>{lifetime.current++;request.current++;live.current.isOpen=false}},[]);
   useEffect(()=>{if(!isOpen){setPlan(null);setConfirmed(false);setError('');setManualTargets({})}},[isOpen]);
   useEffect(()=>{
@@ -55,12 +55,17 @@ export const BulkReIpModal:React.FC<Props>=({isOpen,onClose,selectedDevices,onPr
   });
   const cancel=async()=>{
     if(!plan){onClose();return}
-    if(cancelling.current)return;
-    const generation=lifetime.current,key=targetKey,batchId=plan.batchId;
-    const current=()=>cameraModalRequestCurrent({targetKey:key,generation,batchId},{...live.current,generation:lifetime.current,request:request.current});
-    cancelling.current=true;setConfirmed(false);
+    const {batchId}=plan;
+    const owner={targetKey,generation:lifetime.current,batchId};
+    const isCurrent=(candidate:CameraModalRequestOwner)=>cameraModalRequestCurrent(candidate,{...live.current,generation:lifetime.current,request:request.current});
+    const active=cancellationOwner.current;
+    if(!isCurrent(owner)||(active&&isCurrent(active)))return;
+    cancellationOwner.current=owner;
+    setConfirmed(false);
+    const current=()=>cancellationOwner.current===owner&&isCurrent(owner);
     try{
       await api('/api/bulk/network/'+batchId+'/cancel',{method:'POST'});
+      if(!current())return;
       const observed=await api('/api/bulk/network/'+batchId);
       if(current())setPlan(previous=>{
         if(previous?.batchId!==batchId)return previous;
@@ -68,7 +73,9 @@ export const BulkReIpModal:React.FC<Props>=({isOpen,onClose,selectedDevices,onPr
         return terminal.includes(previous.state)&&!terminal.includes(observed.state)?previous:observed;
       });
     }catch(e){if(current())setError('Cancellation outcome unavailable. Review Tasks before retrying.')}
-    finally{cancelling.current=false}
+    finally{
+      if(cancellationOwner.current===owner)cancellationOwner.current=null;
+    }
   };
   const retry=()=>perform(async current=>{
     if(!plan||!['COMPLETED','PARTIAL_FAILURE','FAILED','CANCELLED'].includes(plan.state))return;
