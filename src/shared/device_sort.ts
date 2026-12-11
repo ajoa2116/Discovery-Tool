@@ -8,10 +8,10 @@ const known = (value?: string): string | null => !value?.trim() || /^(unknown|n\
 const statusLabel = (device: Device) => ({ AUTHENTICATED:'Online', CONFIGURED:'Online', COLLISION:'Duplicate IP', DIFFERENT_SUBNET:'Different Subnet', UNRESPONSIVE:'Unreachable', ERROR:'Verification Required', PROVISIONING:'Working' } as Record<string,string>)[device.status] || device.status;
 function value(device: Device, column: DeviceSortColumn): string | number | null {
   switch (column) {
-    case 'NAME': return known(device.technician?.name || device.anchor.model || device.anchor.vendor);
+    case 'NAME': return known(device.technician?.name) ?? known(device.anchor.model) ?? known(device.anchor.vendor);
     case 'STATUS': return known(statusLabel(device));
     case 'IP': return ipv4Number(device.network.ipAddress);
-    case 'LAST_6': { const mac = device.anchor.macAddress?.replace(/[:-]/g, ''); return mac && /^[a-f\d]{12}$/i.test(mac) ? mac.slice(-6).toLowerCase() : null; }
+    case 'LAST_6': { const mac = device.anchor.macAddress?.trim().replace(/[:-]/g, ''); return mac && /^[a-f\d]{12}$/i.test(mac) ? mac.slice(-6).toLowerCase() : null; }
     case 'CONFIGURED': { const state = device.configuredState?.manualOverride ?? device.configuredState?.inferred; return state == null ? null : Number(state); }
     case 'SERIAL': return known(device.anchor.serialNumber);
   }

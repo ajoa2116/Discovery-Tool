@@ -2,7 +2,7 @@ export const REPORT_COLUMNS={NAME:'Camera Name',STATUS:'Status',IP:'IP',MAC_LAST
 export type ReportColumn=keyof typeof REPORT_COLUMNS;
 export const DEFAULT_REPORT_COLUMNS:ReportColumn[]=['NAME','STATUS','IP','MAC_LAST_6','MANUFACTURER_MODEL','SERIAL','NOTES'];
 export const DIAGNOSTIC_REPORT_COLUMNS:ReportColumn[]=['NAME','STATUS','IP','MAC_LAST_6','DIAGNOSTIC_SUMMARY','LAST_VERIFIED'];
-export const reportDefaults=(type:string):ReportColumn[]=>[...(type==='DIAGNOSTIC_SUMMARY'?DIAGNOSTIC_REPORT_COLUMNS:DEFAULT_REPORT_COLUMNS)];
+export const reportDefaults=(type:string):ReportColumn[]=>[...(typeof type==='string'&&type.trim()==='DIAGNOSTIC_SUMMARY'?DIAGNOSTIC_REPORT_COLUMNS:DEFAULT_REPORT_COLUMNS)];
 // NAME was always the camera's technician-entered name, despite its legacy label.
 // Unknown/report-level keys are omitted; supported separate manufacturer/model keys remain valid.
 export const reportColumns=(columns:readonly string[]|undefined,type:string):ReportColumn[]=>{
