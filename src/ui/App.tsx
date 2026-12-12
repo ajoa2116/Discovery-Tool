@@ -281,6 +281,7 @@ export default function App() {
   useEffect(()=>{if(filtersVisible)filtersPanel.current?.querySelector('select')?.focus();},[filtersVisible]);
   const [hasCompletedScan, setHasCompletedScan] = useState(false);
   const [preflight, setPreflight] = useState<UiPreflight|null>(null);
+  const preflightRevision = useRef(0);
   const [addExisting, setAddExisting] = useState<{preview:AddExistingPreview;filename:string}|null>(null);
   const menuAreaRef = useRef<HTMLDivElement>(null);
 
@@ -314,10 +315,11 @@ export default function App() {
       }
       if (refreshRes.ok) setDiagnosticRefresh(await refreshRes.json());
       if (pairRes.ok) { const pair=await pairRes.json();if(pairAtRequest===currentPairRef.current)acceptPair(pair); }
-      const readinessRes = await fetch('http://localhost:3001/api/system/preflight');
-      const readiness=readinessRes.ok?await readinessRes.json():null;
-      const valid=isUiPreflight(readiness);
-      setPreflight(valid?readiness:{overall:'UNAVAILABLE',version:'1.6.0',runtime:'Unavailable',checks:[]});
+      const preflightRequest = ++preflightRevision.current;
+      void requestJson('http://localhost:3001/api/system/preflight',{},fetch,90000).then(({response,body})=>response.ok?body:null,()=>null).then(readiness=>{
+        const valid=isUiPreflight(readiness);
+        if(sessionReads.current.active&&preflightRequest===preflightRevision.current)setPreflight(valid?readiness:{overall:'UNAVAILABLE',version:'1.6.0',runtime:'Unavailable',checks:[]});
+      });
     } catch (err) {
       console.error('Failed to fetch backend data:', err);
     }
@@ -421,7 +423,7 @@ export default function App() {
         // Ignore malformed events; HTTP status remains available without per-message console spam.
       }
     }, state => { setProgressConnection(state); if (state === 'CONNECTED') void fetchData(); });
-    return () => { sessionReads.current.active = false; sessionReads.current.revision++; disconnect(); };
+    return () => { sessionReads.current.active = false; sessionReads.current.revision++; preflightRevision.current++; disconnect(); };
   }, []);
 
   useEffect(() => {
