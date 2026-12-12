@@ -203,7 +203,7 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
                 {check.responseTimeMs !== undefined && <span>{check.responseTimeMs} ms</span>}
                 {check.certificateTrusted === false && <span className="text-amber-800">TLS: {check.certificateWarning || 'Untrusted certificate'}</span>}
                 {(check.ambiguousIdentity || isSharedAddress) && <span className="text-amber-800">Identity ambiguous</span>}
-                <span>{Number.isFinite(Date.parse(check.timestamp)) ? check.timestamp : 'Time unavailable'}</span>
+                <span>{diagnosticTimestamp(check.timestamp) !== undefined ? check.timestamp : 'Time unavailable'}</span>
               </div>
             </div>)}
             </section>)}
