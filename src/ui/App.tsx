@@ -156,6 +156,11 @@ export default function App() {
   const projectHistoryOpen = projectHistoryOwner !== null && projectHistoryOwner === locationProjectOwner && projectHistoryOwner === locationProjectOwnerRef.current;
   const openProjectHistory = () => setProjectHistoryOwner(locationProjectOwnerRef.current);
   const [diagnosticRefresh, setDiagnosticRefresh] = useState<UiMonitoringStatus>({ enabled: false, running: false, intervalMs: 30000, status:'UNAVAILABLE' });
+  const diagnosticRefreshRevision = useRef(0);
+  const publishDiagnosticRefresh = (value: React.SetStateAction<UiMonitoringStatus>) => {
+    diagnosticRefreshRevision.current++;
+    setDiagnosticRefresh(value);
+  };
   const monitoringStatus = diagnosticRefresh?.status;
   const diagnosticsLabel = monitoringStatus === 'ACTIVE' || monitoringStatus === 'WAITING' ? 'Active'
     : monitoringStatus === 'OFF' || monitoringStatus === 'DEFERRED' ? 'Paused' : 'Unavailable';
@@ -295,17 +300,18 @@ export default function App() {
   async function fetchData(trackSession?:true):Promise<void|SessionRefresh> {
     let reconciliation:SessionRefresh={state:'failed'};
     const readRevision = ++sessionReads.current.revision;
+    const diagnosticRead = ++diagnosticRefreshRevision.current;
     const locationOwnerAtRead = locationProjectOwnerRef.current;
     const pairAtRequest = currentPairRef.current;
     try {
-      const [sessionRes, refreshRes, pairRes] = await Promise.all([
-        fetch('http://localhost:3001/api/project/session'),
-        fetch('http://localhost:3001/api/diagnostics/refresh'),
-        fetch('http://localhost:3001/api/pair/status'),
+      const [sessionRead, refreshRead, pairRead] = await Promise.allSettled([
+        requestJson('http://localhost:3001/api/project/session',{},fetch,15000),
+        requestJson('http://localhost:3001/api/diagnostics/refresh',{},fetch,5000),
+        requestJson('http://localhost:3001/api/pair/status',{},fetch,5000),
       ]);
 
-      if (sessionRes.ok) {
-        const session = await sessionRes.json() as ProjectSession;
+      if (sessionRead.status==='fulfilled' && sessionRead.value.response.ok) {
+        const session = sessionRead.value.body as ProjectSession;
         if(sessionReads.current.active && readRevision===sessionReads.current.revision && locationOwnerAtRead===locationProjectOwnerRef.current && pairAtRequest===currentPairRef.current){
           ownLocationProject(session.project.id,session.mode);
           if(projectSessionContext.current?.generation!==session.metadataWriteContext?.generation)ownLocationProject(session.project.id,session.mode,true);
@@ -313,8 +319,8 @@ export default function App() {
           reconciliation={state:'applied',owner:locationProjectOwnerRef.current,project:session.project,revision:readRevision};
         }else reconciliation={state:'stale'};
       }
-      if (refreshRes.ok) setDiagnosticRefresh(await refreshRes.json());
-      if (pairRes.ok) { const pair=await pairRes.json();if(pairAtRequest===currentPairRef.current)acceptPair(pair); }
+      if (sessionReads.current.active && diagnosticRead === diagnosticRefreshRevision.current && refreshRead.status==='fulfilled' && refreshRead.value.response.ok) publishDiagnosticRefresh(refreshRead.value.body as UiMonitoringStatus);
+      if (pairRead.status==='fulfilled' && pairRead.value.response.ok && pairAtRequest===currentPairRef.current) acceptPair(pairRead.value.body as PairSessionState|null);
       const preflightRequest = ++preflightRevision.current;
       void requestJson('http://localhost:3001/api/system/preflight',{},fetch,90000).then(({response,body})=>response.ok?body:null,()=>null).then(readiness=>{
         const valid=isUiPreflight(readiness);
@@ -384,7 +390,7 @@ export default function App() {
           ownLocationProject(data.data.project.id,locationProjectOwnerRef.current.mode);
           setProject(data.data.project);
           setSelectedDeviceForInspector(current => current?.id === data.data.device?.id ? data.data.device : current);
-          if (data.data.refresh) setDiagnosticRefresh(data.data.refresh);
+          if (data.data.refresh) publishDiagnosticRefresh(data.data.refresh);
         }
         if (data.type === 'PAIR_STATE_CHANGED') {
           acceptPair(data.data?.pair || null);
@@ -405,7 +411,7 @@ export default function App() {
           projectSessionContext.current=data.data.session.metadataWriteContext;setProjectSession(data.data.session);
           setProject(data.data.session.project);
         }
-        if (data.type === 'MONITORING_STATE' && data.context?.origin === 'MONITORING' && data.data?.monitoring) setDiagnosticRefresh(data.data.monitoring);
+        if (data.type === 'MONITORING_STATE' && data.context?.origin === 'MONITORING' && data.data?.monitoring) publishDiagnosticRefresh(data.data.monitoring);
         if (data.type === 'FOREGROUND_SCAN_STATE' && isForegroundSnapshot(data.data?.foreground)
           && data.context?.sessionId === data.data.foreground.session?.sessionId
           && data.context?.origin === data.data.foreground.session?.origin) acceptForeground(data.data.foreground, 'WS');
@@ -423,7 +429,7 @@ export default function App() {
         // Ignore malformed events; HTTP status remains available without per-message console spam.
       }
     }, state => { setProgressConnection(state); if (state === 'CONNECTED') void fetchData(); });
-    return () => { sessionReads.current.active = false; sessionReads.current.revision++; preflightRevision.current++; disconnect(); };
+    return () => { sessionReads.current.active = false; sessionReads.current.revision++; preflightRevision.current++; diagnosticRefreshRevision.current++; disconnect(); };
   }, []);
 
   useEffect(() => {
@@ -437,10 +443,10 @@ export default function App() {
         if (!response.ok || !body || typeof body !== 'object' || !('foreground' in body) || !isForegroundSnapshot(body.foreground)) throw Error('Invalid foreground status');
         if (active && epoch === scanEpoch.current && !quickStartPending.current) {
           setScanStatusUnavailable(false); acceptForeground(body.foreground);
-          if ('monitoring' in body && body.monitoring && typeof body.monitoring === 'object' && 'enabled' in body.monitoring && typeof body.monitoring.enabled === 'boolean' && 'running' in body.monitoring && typeof body.monitoring.running === 'boolean' && 'intervalMs' in body.monitoring && typeof body.monitoring.intervalMs === 'number') setDiagnosticRefresh(body.monitoring as UiMonitoringStatus);
-          else setDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));
+          if ('monitoring' in body && body.monitoring && typeof body.monitoring === 'object' && 'enabled' in body.monitoring && typeof body.monitoring.enabled === 'boolean' && 'running' in body.monitoring && typeof body.monitoring.running === 'boolean' && 'intervalMs' in body.monitoring && typeof body.monitoring.intervalMs === 'number') publishDiagnosticRefresh(body.monitoring as UiMonitoringStatus);
+          else publishDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));
         }
-      } catch { if (active) {setScanStatusUnavailable(true);setDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));} }
+      } catch { if (active) {setScanStatusUnavailable(true);publishDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));} }
       finally { if (active) timer = setTimeout(poll, 3000); }
     };
     void poll();
@@ -460,7 +466,7 @@ export default function App() {
     return () => media.removeEventListener('change', update);
   }, [preferences.appearance]);
 
-  useEffect(()=>{fetch('http://localhost:3001/api/monitoring/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:preferences.monitoringEnabled,cadenceMs:preferences.monitoringCadenceMs})}).then(async response=>{if(response.ok)setDiagnosticRefresh(await response.json())}).catch(()=>{/* status polling remains authoritative */})},[preferences.monitoringEnabled,preferences.monitoringCadenceMs]);
+  useEffect(()=>{fetch('http://localhost:3001/api/monitoring/preferences',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:preferences.monitoringEnabled,cadenceMs:preferences.monitoringCadenceMs})}).then(async response=>{if(response.ok)publishDiagnosticRefresh(await response.json())}).catch(()=>{/* status polling remains authoritative */})},[preferences.monitoringEnabled,preferences.monitoringCadenceMs]);
 
   useEffect(()=>{if(!preferences.newDeviceNotifications)setNewDeviceDetected(null)},[preferences.newDeviceNotifications]);
 
