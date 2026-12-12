@@ -2,6 +2,7 @@ import { MetadataWriteConflictError } from '../../shared/metadata_write_context.
 import React, { useEffect, useRef, useState } from 'react';
 import { DiagnosticPresentation } from '../../shared/technician_attention.ts';
 import { Device, DiagnosticCheckEvidence } from '../../types/index.ts';
+import { normalizeIPv4 } from '../../shared/address_validation.ts';
 import { X, Video, Server, Activity, Fingerprint, ExternalLink, RefreshCw, AlertTriangle, History } from 'lucide-react';
 import { ProjectHistoryList } from './ProjectHistory.tsx';
 import { DIFFERENT_NETWORK_MESSAGE } from '../../shared/network_relationship.ts';
@@ -74,6 +75,27 @@ const statusLabels:Record<Device['status'],string>={
   UNRESPONSIVE:'Unreachable',UNREACHABLE:'Unreachable',PROVISIONING:'Working',DISCOVERED:'New Device',
 };
 const checkLabel = (check: DiagnosticCheckEvidence) => check.type === 'TCP' ? `TCP ${check.port}` : check.type.replaceAll('_', ' ');
+function discoveryConfidence(device: Device): string {
+  const evidence = device.reachability;
+  const source = evidence?.discoverySource;
+  if (device.evidenceProvenance && device.evidenceProvenance !== 'PHYSICAL_NETWORK')
+    return 'Uncertain — test or support data';
+  if (device.status === 'COLLISION' || device.identityConflicts?.length ||
+      evidence?.neighborObservations?.some(item => item.result === 'CONFLICT'))
+    return 'Uncertain — conflicting address or identity evidence';
+  if (source && source.ipAddress !== device.network.ipAddress)
+    return 'Uncertain — discovery source differs from this IP';
+  if (!source || typeof source.ipAddress !== 'string' || !normalizeIPv4(source.ipAddress) || source.ipAddress.trim() === '0.0.0.0')
+    return 'Uncertain — no confirmed discovery source';
+  if (source.kind === 'HELLO' && diagnosticTimestamp(evidence?.wsDiscoveryAnnouncedAt) !== undefined)
+    return 'Limited — announcement recorded from this IP';
+  if (source.kind === 'PROBE_MATCH' && diagnosticTimestamp(evidence?.wsDiscoveryRespondedAt) !== undefined)
+    return device.sessionVerification === 'VERIFIED' && device.evidenceProvenance === 'PHYSICAL_NETWORK'
+      ? 'High — discovery reply recorded from this IP'
+      : 'Limited — recorded reply, current discovery unconfirmed';
+  return 'Uncertain — incomplete discovery evidence';
+}
+
 // Diagnostic producers use Date.toISOString(). Reject normalized/zone-less or
 // otherwise ambiguous representations rather than assigning them to a run.
 const diagnosticTimestamp = (value: string | undefined): number | undefined => {
@@ -132,6 +154,11 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
       </div>
 
       <div className="p-4 overflow-y-auto flex-1 space-y-3 text-xs">
+        <section aria-label="Discovery confidence" className="rounded border border-slate-200 p-3">
+          <strong>Discovery confidence</strong>
+          <p className="mt-1">{discoveryConfidence(device)}</p>
+          <p className="mt-1 text-slate-500">Discovery alone does not verify identity or current reachability.</p>
+        </section>
         <section aria-label="Local Camera Location" className="rounded border border-slate-200 bg-slate-50 p-3 space-y-2">
           <div className="flex items-center justify-between gap-2"><strong>Camera Location</strong>{onUpdateDeviceLocation&&!location.editing&&<button type="button" onClick={()=>{locationEdit.begin();refreshLocation();}} className="text-sky-700 underline">Edit Camera Location</button>}</div>
           <p className="whitespace-pre-wrap break-words text-slate-800">{location.confirmed||'Not set'}</p>

@@ -4,7 +4,7 @@ import { toggleVisibleSelection } from '../shared/device_selection.ts';
 import {SelectedDeviceActions} from './components/SelectedDeviceActions.tsx';
 import { isActiveCollision } from '../shared/collision_state.ts';
 import { isAdapterCollection } from '../shared/advanced_scan_contract.ts';
-import { prefixMask } from '../shared/address_validation.ts';
+import { normalizeIPv4, prefixMask } from '../shared/address_validation.ts';
 import { AttentionActions } from './components/AttentionActions.tsx';
 import { activeCollisionChoices, diagnosticPresentation, DiagnosticRequest, hasUnsavedAttention } from '../shared/technician_attention.ts';
 import { TaskSnapshot } from '../shared/tasks.ts';
@@ -156,6 +156,14 @@ export default function App() {
   const projectHistoryOpen = projectHistoryOwner !== null && projectHistoryOwner === locationProjectOwner && projectHistoryOwner === locationProjectOwnerRef.current;
   const openProjectHistory = () => setProjectHistoryOwner(locationProjectOwnerRef.current);
   const [diagnosticRefresh, setDiagnosticRefresh] = useState<UiMonitoringStatus>({ enabled: false, running: false, intervalMs: 30000, status:'UNAVAILABLE' });
+  const monitoringStatus = diagnosticRefresh?.status;
+  const diagnosticsLabel = monitoringStatus === 'ACTIVE' || monitoringStatus === 'WAITING' ? 'Active'
+    : monitoringStatus === 'OFF' || monitoringStatus === 'DEFERRED' ? 'Paused' : 'Unavailable';
+  const discoveryDeferred = diagnosticRefresh?.incrementalDiscovery?.pausedForForeground ||
+    diagnosticRefresh?.incrementalDiscovery?.pausedForSupport;
+  // Keep the existing verified pair/restore ordering. This is not a route selection.
+  const detectedAdapter = Array.isArray(interfaces) && interfaces.find(nic => typeof nic?.name === 'string' && nic.name.trim() &&
+    typeof nic.ipAddress === 'string' && normalizeIPv4(nic.ipAddress) && nic.ipAddress.trim() !== '0.0.0.0');
   const [pairSession, setPairSession] = useState<PairSessionState | null>(null);
   const [pairTaskOpen,setPairTaskOpen]=useState(false);
   const [pairDevice, setPairDevice] = useState<Device | null>(null);
@@ -428,6 +436,7 @@ export default function App() {
         if (active && epoch === scanEpoch.current && !quickStartPending.current) {
           setScanStatusUnavailable(false); acceptForeground(body.foreground);
           if ('monitoring' in body && body.monitoring && typeof body.monitoring === 'object' && 'enabled' in body.monitoring && typeof body.monitoring.enabled === 'boolean' && 'running' in body.monitoring && typeof body.monitoring.running === 'boolean' && 'intervalMs' in body.monitoring && typeof body.monitoring.intervalMs === 'number') setDiagnosticRefresh(body.monitoring as UiMonitoringStatus);
+          else setDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));
         }
       } catch { if (active) {setScanStatusUnavailable(true);setDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));} }
       finally { if (active) timer = setTimeout(poll, 3000); }
@@ -910,13 +919,15 @@ export default function App() {
 
             {/* Network Adapter Info (Section 24) */}
             <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md px-2.5 py-1 text-slate-600 dark:text-slate-300 font-mono text-[11px]">
-              <span title="First enumerated adapter shown. Quick Scan and monitoring use all eligible adapters; Advanced ONVIF/neighbor discovery uses your selection; targeted checks use Windows routing.">{interfaces[0] ? `${interfaces[0].name} • ${interfaces[0].ipAddress}` : adapterInspected?'Adapter: Unavailable':'Adapter: Detecting…'}</span>
+              <span className="truncate" title="First enumerated adapter shown. Quick Scan and monitoring use all eligible adapters; Advanced ONVIF/neighbor discovery uses your selection; targeted checks use Windows routing.">
+                {detectedAdapter ? `${detectedAdapter.name.trim()} • ${detectedAdapter.ipAddress.trim()}` : adapterInspected ? 'Adapter: Unavailable' : 'Adapter: Detecting…'}
+              </span>
             </div>
 
             {/* Continuous Discovery Monitor Indicator (Section 15) */}
             <div className="flex items-center gap-1.5 text-slate-400 font-mono text-[11px]" title="Lightweight diagnostic refresh; no configuration or full discovery">
-              <Activity className={`w-3.5 h-3.5 ${diagnosticRefresh.enabled ? 'text-emerald-400' : 'text-slate-600'}`} />
-              <span>Diagnostics: {diagnosticRefresh.status==='UNAVAILABLE' ? 'Unavailable' : diagnosticRefresh.enabled ? `Active • ${Math.round(diagnosticRefresh.intervalMs / 1000)}s${diagnosticRefresh.running ? ' • checking' : ''}` : preflight?.overall==='UNAVAILABLE' ? 'Unavailable' : 'Paused'}</span>
+              <Activity className={`w-3.5 h-3.5 ${diagnosticsLabel === 'Active' ? 'text-emerald-400' : 'text-slate-600'}`} />
+              <span><span>Diagnostics: {diagnosticsLabel}</span>{monitoringStatus === 'ACTIVE' && diagnosticRefresh.running && ' · checking'}</span>
             </div>
           <button ref={filtersButton} type="button" aria-label="Filters" aria-controls="device-filters" aria-expanded={filtersVisible} aria-describedby={activeFilterCount?'active-filter-count':undefined} onClick={()=>setFiltersVisible(value=>!value)} className="h-9 inline-flex shrink-0 items-center gap-2 rounded-md border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"><Filter className="w-4 h-4"/>Filters{activeFilterCount>0&&<span id="active-filter-count" className="rounded bg-blue-100 px-1.5 text-[10px] text-blue-900">{activeFilterCount} active</span>}</button>
           </div>
@@ -1020,7 +1031,7 @@ export default function App() {
           <span>•</span><span>{isScanning?'Scanning…':'Ready'}</span>{hasUnsavedAttention(projectSession)&&<><span>•</span><button className="rounded px-1 text-amber-800 underline decoration-dotted underline-offset-4 hover:bg-amber-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600" aria-haspopup="dialog" onClick={()=>{closeAttentionPanels();setSelectedDeviceForInspector(null);setAttentionAction('SAVE');}}>Unsaved changes</button></>}
         </div>
 
-        <span className="text-[11px]">Monitor: {diagnosticRefresh.enabled ? `${Math.round(diagnosticRefresh.intervalMs / 1000)}s${(diagnosticRefresh.incrementalDiscovery?.pausedForForeground || diagnosticRefresh.incrementalDiscovery?.pausedForSupport) ? ' - discovery deferred' : ''}` : 'Paused'}</span>
+        <span className="text-[11px]"><span>Monitor: {diagnosticsLabel}</span>{diagnosticsLabel !== 'Unavailable' && discoveryDeferred && ' · discovery deferred'}</span>
       </footer>
 
       {/* ─────────────────────────────────────────────────────────────
