@@ -132,7 +132,7 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
     service.testedAt === lastResponse &&
     (service.ambiguousIdentity || (service.targetIp !== undefined && service.targetIp !== device.network.ipAddress)));
   const lastContact = isSharedAddress ? undefined :
-    device.diagnostics?.lastSuccessfulContactAt || (contextualResponse ? undefined : lastResponse);
+    diagnosticTimestamp(device.diagnostics?.lastSuccessfulContactAt) !== undefined ? device.diagnostics?.lastSuccessfulContactAt : (contextualResponse ? undefined : lastResponse);
   const runStartedAt = diagnosticTimestamp(device.diagnostics?.lastRunStartedAt);
   const latestChecks: DiagnosticCheckEvidence[] = [], earlierChecks: DiagnosticCheckEvidence[] = [];
   for (const check of checks) {
