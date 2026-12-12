@@ -3,7 +3,7 @@ import {Device,IPCollisionRecord,ProjectSession} from '../types/index.ts';
 import {TaskSnapshot} from './tasks.ts';
 import {isActiveCollision} from './collision_state.ts';
 
-export const activeCollisionChoices=(records:IPCollisionRecord[])=>records.filter(isActiveCollision).map(c=>({id:c.id||c.ipAddress,ip:c.ipAddress,count:new Set(c.deviceIds||c.collidingDevices.map(d=>d.id)).size}));
+export const activeCollisionChoices=(records:IPCollisionRecord[])=>records.filter(isActiveCollision).map(c=>({id:c.id||c.ipAddress,ip:c.ipAddress,count:new Set([...(c.deviceIds||[]),...c.collidingDevices.map(d=>d.id)]).size}));
 export const hasUnsavedAttention=(session:ProjectSession|null)=>session?.mode==='PROJECT'&&session.dirty;
 export interface DiagnosticRequest {taskId?:string;pending?:boolean;failed?:boolean;}
 /** Display operation/evidence state only; never derives network status or access permission. */

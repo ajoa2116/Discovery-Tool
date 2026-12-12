@@ -1108,7 +1108,7 @@ export default function App() {
 
       {/* Section 12: Duplicate Assistant (Separate Window / Drawer) */}
       {project && (
-        <DuplicateDrawer hiddenDeviceIds={projectSession?.currentListSuppression?.hiddenDeviceIds}
+        <DuplicateDrawer key={locationProjectOwner.generation} hiddenDeviceIds={projectSession?.currentListSuppression?.hiddenDeviceIds}
           isOpen={isDuplicateDrawerOpen}
           onClose={() => setIsDuplicateDrawerOpen(false)}
           collisions={project.collisions}

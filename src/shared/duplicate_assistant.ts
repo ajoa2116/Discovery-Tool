@@ -23,6 +23,7 @@ export function duplicateAssistantView(collisions:IPCollisionRecord[],devices:De
     const current=devices.find(d=>d.id===id),device=current||collision.collidingDevices.find(d=>d.id===id);
     if(!device)return [];
     const anchor=canonicalAnchor(device.anchor),adapter=device.reachability?.relationshipAdapter||device.reachability?.discoveryInterface;
+    const source=device.reachability?.discoverySource;
     // Explicit fields only: no provider parameters, credential references, or raw payloads.
     return [{id,current:Boolean(current),hiddenFromCurrentList:hiddenIds.has(id),name:device.technician?.name||anchor.model||anchor.vendor||'Unknown',
       manufacturer:anchor.vendor||undefined,model:anchor.model,ip:device.network.ipAddress,
@@ -30,7 +31,7 @@ export function duplicateAssistantView(collisions:IPCollisionRecord[],devices:De
       serial:anchor.serialNumber,uuid:anchor.onvifEndpointUuid,
       adapter:adapter?`${adapter.name} • ${adapter.ipAddress}${adapter.interfaceIndex!==undefined?` (index ${adapter.interfaceIndex})`:''}`:undefined,
       status:current?.status||'Not in current inventory',lastSeen:device.lastSeenAt,
-      discoveryAt:device.reachability?.wsDiscoveryRespondedAt,
+      discoveryAt:!source || (source.kind==='PROBE_MATCH' && source.ipAddress===device.network.ipAddress) ? device.reachability?.wsDiscoveryRespondedAt : undefined,
       diagnostics:(device.diagnostics?.checks||[]).filter(c=>c.targetIp===device.network.ipAddress).slice(-5).map(c=>({type:c.type,success:c.success,at:c.timestamp,ambiguous:Boolean(c.ambiguousIdentity || (active && c.targetIp===collision.ipAddress)),errorCategory:c.errorCategory})),
       neighbors:(device.reachability?.neighborObservations||[]).filter(n=>n.ipAddress===device.network.ipAddress).slice(-3).map(n=>({mac:n.macAddress,result:n.result,at:n.observedAt})),
       access:decideCameraAccess(id,devices,collisions)}];

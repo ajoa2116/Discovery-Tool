@@ -17,8 +17,9 @@ export const matchesAdvancedScanFilters = (device: Device, filters: AdvancedScan
 };
 export const discoveryNotification = (device:Device) => {
   if (!hasCctvEvidence(device)) return null;
-  const evidence = device.reachability?.wsDiscoveryAnnouncedAt ? 'ONVIF announcement received; current communication is not verified.'
-    : device.reachability?.wsDiscoveryRespondedAt ? 'ONVIF discovery response received.'
+  const source = device.reachability?.discoverySource;
+  const evidence = (!source || (source.ipAddress === device.network.ipAddress && source.kind === 'HELLO')) && device.reachability?.wsDiscoveryAnnouncedAt ? 'ONVIF announcement received; current communication is not verified.'
+    : (!source || (source.ipAddress === device.network.ipAddress && source.kind === 'PROBE_MATCH')) && device.reachability?.wsDiscoveryRespondedAt ? 'ONVIF discovery response received.'
     : device.network.protocol === 'PASSIVE_SNIFF' ? 'Windows neighbor mapping observed; current communication is not verified.'
     : 'Device discovery evidence received.';
   return {ip:device.network.ipAddress,vendor:device.anchor.vendor,evidence,sourceAdapter:device.reachability?.discoveryInterface?.name?.trim() || undefined};
