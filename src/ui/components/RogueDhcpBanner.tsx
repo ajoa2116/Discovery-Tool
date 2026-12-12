@@ -23,7 +23,7 @@ export const RogueDhcpBanner: React.FC<RogueDhcpBannerProps> = ({ rogueEvents })
           <span className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-rose-500 text-white">
             Critical Security Alert
           </span>
-          <h3 className="font-bold text-sm text-white">Rogue DHCP Server Detected on Camera VLAN</h3>
+          <h3 className="font-bold text-sm text-white">Camera VLAN: rogue DHCP server detected</h3>
         </div>
 
         <p className="text-xs text-rose-200/90 mt-1 leading-relaxed">
