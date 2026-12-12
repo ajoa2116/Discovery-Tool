@@ -186,7 +186,7 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
           <div className="grid grid-cols-2 gap-2">
             <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><span className="text-slate-500">Current status</span><p className="font-bold text-sky-800 mt-1">{statusLabels[device.status] ?? 'Unknown'}</p>
               {device.sessionVerification === 'NOT_VERIFIED' && <span className="text-slate-500">Not verified in this session</span>}</div>
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><span className="text-slate-500">Last successful contact</span><p className="font-mono text-slate-700 mt-1 text-[10px]">{lastContact || 'Unknown'}</p></div>
+            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><span className="text-slate-500">Last successful contact</span><p className="font-mono text-slate-700 mt-1 text-[10px]">{diagnosticTimestamp(lastContact) !== undefined ? lastContact : 'Unknown'}</p></div>
           </div>
           {isSharedAddress && <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-50 text-amber-900 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" />Network responses on this shared IP may be identity-ambiguous.</div>}
           <button disabled={diagnostic?.state==='Running'} onClick={() => onDiagnose(device)} className="w-full py-2 bg-sky-600 hover:bg-sky-500 rounded-lg text-white font-bold flex items-center justify-center gap-2"><RefreshCw className="w-4 h-4" />Diagnose Now</button>

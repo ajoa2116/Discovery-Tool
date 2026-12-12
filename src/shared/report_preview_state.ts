@@ -40,7 +40,8 @@ export class ReportPreviewState<R extends {columns:string[]}> {
  }
  isCurrent(token:object) {return this.pending?.token===token&&this.pending.revision===this.revision;}
  accept(token:object,generation:PreviewGeneration) {
-  if(!this.isCurrent(token)||!this.pending!.request.columns.length||!generation?.instant||!generation?.timeZone)return false;
+  if(!this.isCurrent(token)||!this.pending!.request.columns.length||typeof generation?.instant!=='string'||!Number.isFinite(Date.parse(generation.instant))||typeof generation.timeZone!=='string'||!generation.timeZone.trim())return false;
+  try { new Intl.DateTimeFormat('en-US', {timeZone:generation.timeZone}); } catch { return false; }
   this.accepted={request:detached(this.pending!.request),generation:detached(generation)};
   return true;
  }

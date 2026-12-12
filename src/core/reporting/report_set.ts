@@ -13,7 +13,7 @@ export function reportSnapshot(d:Device):Device {
   configuredState:d.configuredState?{inferred:d.configuredState.inferred,manualOverride:d.configuredState.manualOverride}:undefined,
   manufacturerParams:{activeDriver:text(d.manufacturerParams?.activeDriver)},
   reachability:{subnetClassification:d.reachability?.subnetClassification,lastSuccessfulResponseAt:text(d.reachability?.lastSuccessfulResponseAt)},
-  diagnostics:d.diagnostics?{lastSuccessfulContactAt:text(d.diagnostics.lastSuccessfulContactAt),checks:d.diagnostics.checks.filter(c=>c.targetIp===d.network.ipAddress).map(c=>({type:c.type,targetIp:text(c.targetIp)||'',success:c.success,timestamp:text(c.timestamp)||'',httpStatus:c.httpStatus,port:c.port,errorCategory:c.errorCategory}))}:undefined};
+  diagnostics:d.diagnostics?{lastSuccessfulContactAt:text(d.diagnostics.lastSuccessfulContactAt),checks:d.diagnostics.checks.filter(c=>c.targetIp===d.network.ipAddress).map(c=>({type:c.type,targetIp:text(c.targetIp)||'',success:c.success,timestamp:text(c.timestamp)||'',httpStatus:c.httpStatus,port:c.port,errorCategory:c.errorCategory,ambiguousIdentity:c.ambiguousIdentity}))}:undefined};
 }
 
 /** Backend-process session state; independent of project storage and current-list removal. */

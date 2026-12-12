@@ -6,11 +6,12 @@ export const reportDefaults=(type:string):ReportColumn[]=>[...(typeof type==='st
 // NAME was always the camera's technician-entered name, despite its legacy label.
 // Unknown/report-level keys are omitted; supported separate manufacturer/model keys remain valid.
 export const reportColumns=(columns:readonly string[]|undefined,type:string):ReportColumn[]=>{
- const valid=columns?.filter((key,i,all)=>Object.hasOwn(REPORT_COLUMNS,key)&&all.indexOf(key)===i) as ReportColumn[]|undefined;
+ const valid=Array.isArray(columns)?columns.filter((key,i,all)=>typeof key==='string'&&Object.hasOwn(REPORT_COLUMNS,key)&&all.indexOf(key)===i) as ReportColumn[]:undefined;
  return valid?.length?valid:reportDefaults(type);
 };
 export interface ReportGeneration {instant:string;timeZone:string;localDate:string;displayTimestamp:string}
 export function reportGeneration(instant=new Date().toISOString(),timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone):ReportGeneration {
+ if(typeof instant!=='string')throw Error('A valid report generation timestamp is required.');
  const date=new Date(instant);if(!Number.isFinite(date.valueOf()))throw Error('A valid report generation timestamp is required.');
  const parts=new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date);
  const part=(type:string)=>parts.find(p=>p.type===type)!.value;

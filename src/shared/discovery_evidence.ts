@@ -12,7 +12,7 @@ export const matchesAdvancedScanFilters = (device: Device, filters: AdvancedScan
   const mac = device.anchor.macAddress?.toLowerCase() || '';
   const prefix = (filters.macPrefix || '').trim().toLowerCase().replace(/-/g, ':');
   if (prefix && !mac.startsWith(prefix)) return false;
-  if (filters.manufacturer && filters.manufacturer !== 'Any' && !device.anchor.vendor.toLowerCase().includes(filters.manufacturer.toLowerCase())) return false;
+  if (filters.manufacturer && filters.manufacturer.trim() && filters.manufacturer.trim() !== 'Any' && !device.anchor.vendor.toLowerCase().includes(filters.manufacturer.trim().toLowerCase())) return false;
   return !((filters.onlyLikelyCameras || !filters.includeUnknownDevices) && !hasCctvEvidence(device));
 };
 export const discoveryNotification = (device:Device) => {

@@ -11,8 +11,27 @@ export function ProjectHistoryList({deviceId}:{deviceId?:string}) {
   useEffect(()=>{
     const controller=new AbortController(),query=new URLSearchParams({filter});if(deviceId)query.set('deviceId',deviceId);setEvents([]);setError('');setLoading(true);
     void requestJson(`/api/project/history?${query}`,{signal:controller.signal},fetch,5000).then(({response,body})=>{
-      if(!response.ok||!body||typeof body!=='object'||!('events' in body)||!Array.isArray(body.events))throw Error();
-      if(!controller.signal.aborted){setEvents(body.events);setError('');}
+      if (!response.ok || !body || typeof body !== 'object' || !('events' in body) || !Array.isArray(body.events)) {
+        throw Error();
+      }
+      // The history endpoint can return a legacy result wrapped in singleton arrays.
+      const normalizedEvents = body.events.map(event => {
+        if (!event || typeof event !== 'object' || !Array.isArray(event.result)) return event;
+        let result: unknown = event.result;
+        while (Array.isArray(result) && result.length === 1) result = result[0];
+        if (typeof result !== 'string' || !['SUCCESS', 'FAILED', 'CANCELLED', 'UNKNOWN'].includes(result)) return event;
+        return { ...event, result };
+      });
+      const hasMalformedEvent = normalizedEvents.some(event =>
+        event === null || typeof event !== 'object' ||
+        typeof event.id !== 'string' || !event.id ||
+        typeof event.title !== 'string' || typeof event.summary !== 'string' ||
+        typeof event.timestamp !== 'string' || !Number.isFinite(Date.parse(event.timestamp)) ||
+        (event.result !== undefined && typeof event.result !== 'string') ||
+        (event.deviceId !== undefined && typeof event.deviceId !== 'string')
+      );
+      if (hasMalformedEvent) throw Error();
+      if(!controller.signal.aborted){setEvents(normalizedEvents);setError('');}
     }).catch(()=>{if(!controller.signal.aborted)setError('Project history could not be loaded.');})
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>controller.abort();

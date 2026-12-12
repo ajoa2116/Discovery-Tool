@@ -1,6 +1,6 @@
 export function normalizeProjectDownloadFilename(requested: string | undefined | null, fallback: string): string {
   const candidate = (requested?.trim() || fallback.trim()).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
-  const base = candidate || 'CCTV_Project';
+  const base = /^(?:CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])(?: *\.|$)/i.test(candidate) ? '_' + candidate : candidate || 'CCTV_Project';
   return base.toLowerCase().endsWith('.cctvproj') ? base : `${base}.cctvproj`;
 }
 
@@ -20,6 +20,7 @@ export async function saveProjectDownload(options: SaveProjectDownloadOptions): 
   if (requested === null) return null;
   const filename = normalizeProjectDownloadFilename(requested, fallback);
   const content = await options.fetchContent();
+  if (!content.trim()) throw new Error('Project export content is empty.');
   options.download(content, filename);
   return filename;
 }

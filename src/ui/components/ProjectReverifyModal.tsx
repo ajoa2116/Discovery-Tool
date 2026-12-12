@@ -2,9 +2,10 @@ import {ModalViewport} from './ModalViewport.tsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, RefreshCw, X } from 'lucide-react';
 import { Device, ReverificationResult } from '../../types/index.ts';
+import { canonicalMac } from '../../shared/identity_policy.ts';
 
 interface Props { isOpen: boolean; projectOwner: object; isOwnerCurrent: (owner:object) => boolean; onClose: () => void; onChanged: () => Promise<'applied'|'failed'|'stale'>; }
-const tail = (value?: string | null) => value ? value.replace(/[^a-f0-9]/gi, '').slice(-6).toUpperCase() : 'Unknown';
+const tail = (value?: string | null) => canonicalMac(value)?.replaceAll(':', '').slice(-6).toUpperCase() ?? 'Unknown';
 const label = (device: Device) => device.technician?.name || device.anchor.model || device.anchor.vendor || device.network.ipAddress;
 const replacementRejection = (value: unknown): string => typeof value === 'string' && [
   'Choose Confirm Replacement, Keep Original, or Decide Later.',
