@@ -24,20 +24,45 @@ function currentStatus(device:Device,interfaces?:NICInfo[]):void {
   if(interfaces)reconcileSubnet(device,interfaces);
   if(!interfaces&&device.status!=='COLLISION')return;
   device.status='UNKNOWN';delete device.statusMessage;
-  const start=device.diagnostics?.lastRunStartedAt;
-  const evidence:DiagnosticCheckEvidence[]=(device.diagnostics?.checks||[]).filter(check=>check.targetIp===device.network.ipAddress&&(!start||check.timestamp>=start));
-  const lastCheck=evidence.reduce((last,check)=>check.timestamp>last?check.timestamp:last,'');
+  const now=Date.now();
+  const start=Date.parse(device.diagnostics?.lastRunStartedAt ?? '');
+  const end=Date.parse(device.diagnostics?.lastRunCompletedAt ?? '');
+  const complete=Number.isFinite(start)&&Number.isFinite(end)&&start<=end&&end<=now;
+  const recent=(timestamp:number)=>timestamp<=now&&now-timestamp<=90_000;
+  const evidence:DiagnosticCheckEvidence[]=(device.diagnostics?.checks||[]).filter(check=>{
+    if(check.targetIp!==device.network.ipAddress||check.ambiguousIdentity||check.errorCategory==='CANCELLED')return false;
+    const at=Date.parse(check.timestamp);
+    if(!recent(at))return false;
+    // Advanced discovery can record a standalone response outside a diagnostic run.
+    if(!device.diagnostics?.lastRunStartedAt)return check.success;
+    return complete&&at>=start&&at<=end;
+  });
+  const notOlderThanDiagnostics=evidence.reduce((latest,check)=>Math.max(latest,Date.parse(check.timestamp)),Number.isFinite(start)?start:-Infinity);
   const discovery=device.reachability?.wsDiscoveryRespondedAt;
-  const discoveryAge=discovery?Date.now()-Date.parse(discovery):NaN;
-  if(discovery&&discoveryAge>=0&&discoveryAge<=90_000&&discovery>=lastCheck)evidence.push({type:'ONVIF_WS_DISCOVERY',targetIp:device.network.ipAddress,success:true,timestamp:discovery});
-  // Enrichment completes before this pass. Its current services use the same diagnostic rules.
+  const discoveryAt=Date.parse(discovery??'');
+  const source=device.reachability?.discoverySource;
+  const verifiedAddressUnchanged=device.sessionVerification==='VERIFIED' &&
+    !device.network.ipAddressHistory?.some(ip=>ip!==device.network.ipAddress);
+  const matchesDiscovery=source
+    ? source.kind==='PROBE_MATCH'&&source.ipAddress===device.network.ipAddress
+    : device.sessionVerification==='VERIFIED';
+  if(matchesDiscovery&&discovery&&recent(discoveryAt)&&discoveryAt>=notOlderThanDiagnostics){
+    evidence.push({type:'ONVIF_WS_DISCOVERY',targetIp:device.network.ipAddress,success:true,timestamp:discovery});
+  }
+  // Enrichment records only a boolean outcome. A failed service probe cannot
+  // distinguish an absent response from a local error or cancellation.
   for(const service of device.reachability?.tcpServices||[]){
-    const age=Date.now()-Date.parse(service.testedAt);
-    if(age>=0&&age<=90_000&&service.testedAt>=lastCheck)evidence.push({type:'TCP',targetIp:device.network.ipAddress,port:service.port,success:service.reachable,timestamp:service.testedAt});
+    const matchesTarget=service.targetIp===undefined ? verifiedAddressUnchanged : service.targetIp===device.network.ipAddress;
+    if(!service.reachable||!matchesTarget||service.ambiguousIdentity)continue;
+    const at=Date.parse(service.testedAt);
+    if(recent(at)&&at>=notOlderThanDiagnostics){
+      evidence.push({type:'TCP',targetIp:device.network.ipAddress,port:service.port,success:true,timestamp:service.testedAt});
+    }
   }
   // Use the existing status rules, without incrementing diagnostic failure counters during reconciliation.
   const projection=structuredClone(device);projection.diagnostics||={checks:[]};
-  new DeviceDiagnosticEngine().deriveStatus(projection,evidence,Boolean(device.diagnostics?.lastRefreshAt));
+  const latestRunWasRefresh=complete&&end===Date.parse(device.diagnostics?.lastRefreshAt ?? '');
+  new DeviceDiagnosticEngine().deriveStatus(projection,evidence,latestRunWasRefresh);
   device.status=projection.status;device.statusMessage=projection.statusMessage;device.sessionVerification=projection.sessionVerification;
 }
 
@@ -60,6 +85,22 @@ export function reconcileCollisionState(devices:Device[],records:IPCollisionReco
     if(!existing)records.push(record);
     if(!wasActive){record.resolved=false;record.state='AMBIGUOUS';record.ambiguity='NONE_UNIQUELY_TARGETABLE';record.updatedAt=now;transitions.push(`Collision ${existing?'reopened':'detected'} at ${ip}.`);}
     record.deviceIds=group.map(device=>device.id);
+    for(const device of group){
+      // Recent endpoint probes may predate discovery of the other participant.
+      if(device.diagnostics){
+        const cutoff=Date.now()-90_000;
+        const checks=device.diagnostics.checks.map(check=>
+          check.targetIp===ip&&Date.parse(check.timestamp)>=cutoff ? {...check,ambiguousIdentity:true} : check);
+        const contact=device.diagnostics.lastSuccessfulContactAt;
+        device.diagnostics={...device.diagnostics,checks,lastSuccessfulContactAt:
+          checks.some(check=>check.ambiguousIdentity&&check.timestamp===contact) ? undefined : contact};
+      }
+      // TCP at a shared address cannot identify a participant after resolution.
+      if(device.reachability?.tcpServices){
+        device.reachability.tcpServices=device.reachability.tcpServices.map(service=>
+          service.targetIp===undefined||service.targetIp===ip ? {...service,ambiguousIdentity:true} : service);
+      }
+    }
     record.collidingDevices=structuredClone(group);
     record.resolutionStrategy||='MANUAL_REASSIGN';
     record.devices=group.map(device=>(wasActive&&record.devices?.find(item=>item.deviceId===device.id))||({deviceId:device.id,identity:{macAddress:device.anchor.macAddress,onvifEndpointUuid:device.anchor.onvifEndpointUuid,serialNumber:device.anchor.serialNumber},targetable:false,targetabilityReason:'Responses on the shared IP cannot be attributed uniquely.',credentialAvailable:false,state:'NEEDS_ISOLATION'}));

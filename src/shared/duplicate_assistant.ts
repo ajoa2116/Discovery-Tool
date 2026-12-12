@@ -13,8 +13,11 @@ export function collisionKeyForDevice(device:Device,collisions:IPCollisionRecord
 
 /** Read-only projection of Phase 4 records; never creates or resolves a collision. */
 export function duplicateAssistantView(collisions:IPCollisionRecord[],devices:Device[],key:string,hiddenIds:ReadonlySet<string>=new Set()) {
-  const collision=collisions.find(c=>c.id===key||c.ipAddress===key);
+  const collision=collisions.find(c=>c.id===key)||
+    collisions.find(c=>c.ipAddress===key&&isActiveCollision(c))||
+    [...collisions].reverse().find(c=>c.ipAddress===key);
   if(!collision)return undefined;
+  const active=isActiveCollision(collision);
   const ids=[...new Set([...(collision.deviceIds||[]),...collision.collidingDevices.map(d=>d.id)])];
   const participants=ids.flatMap(id=>{
     const current=devices.find(d=>d.id===id),device=current||collision.collidingDevices.find(d=>d.id===id);
@@ -28,11 +31,11 @@ export function duplicateAssistantView(collisions:IPCollisionRecord[],devices:De
       adapter:adapter?`${adapter.name} • ${adapter.ipAddress}${adapter.interfaceIndex!==undefined?` (index ${adapter.interfaceIndex})`:''}`:undefined,
       status:current?.status||'Not in current inventory',lastSeen:device.lastSeenAt,
       discoveryAt:device.reachability?.wsDiscoveryRespondedAt,
-      diagnostics:(device.diagnostics?.checks||[]).filter(c=>c.targetIp===device.network.ipAddress).slice(-5).map(c=>({type:c.type,success:c.success,at:c.timestamp,ambiguous:Boolean(c.ambiguousIdentity)})),
+      diagnostics:(device.diagnostics?.checks||[]).filter(c=>c.targetIp===device.network.ipAddress).slice(-5).map(c=>({type:c.type,success:c.success,at:c.timestamp,ambiguous:Boolean(c.ambiguousIdentity || (active && c.targetIp===collision.ipAddress)),errorCategory:c.errorCategory})),
       neighbors:(device.reachability?.neighborObservations||[]).filter(n=>n.ipAddress===device.network.ipAddress).slice(-3).map(n=>({mac:n.macAddress,result:n.result,at:n.observedAt})),
       access:decideCameraAccess(id,devices,collisions)}];
   });
-  return {id:collision.id||collision.ipAddress,ip:collision.ipAddress,active:isActiveCollision(collision),
+  return {id:collision.id||collision.ipAddress,ip:collision.ipAddress,active,
     detectedAt:collision.detectedAt,updatedAt:collision.updatedAt,participants,
     currentAtSharedIp:participants.filter(p=>p.current&&p.ip===collision.ipAddress).length};
 }

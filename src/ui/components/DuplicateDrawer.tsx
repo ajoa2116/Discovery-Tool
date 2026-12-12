@@ -2,6 +2,7 @@ import {ModalViewport} from './ModalViewport.tsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { Device, IPCollisionRecord } from '../../types/index.ts';
 import { duplicateAssistantView } from '../../shared/duplicate_assistant.ts';
+import { diagnosticProbeLabel } from '../../shared/technician_attention.ts';
 import { requestJson } from '../bounded_request.ts';
 import { X } from 'lucide-react';
 
@@ -12,7 +13,7 @@ interface Props {
 }
 const button='rounded border border-slate-300 bg-white px-3 py-2 text-slate-800 hover:bg-slate-100 disabled:opacity-50';
 const available=(value?:string|null)=>value||'Not available';
-const timestamp=(value?:string)=>value?new Date(value).toLocaleString():'Not available';
+const timestamp=(value?:string)=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString():'Not available';
 
 export const DuplicateDrawer:React.FC<Props>=({isOpen,onClose,collisions,devices,selectedCollisionId,hiddenDeviceIds=[],onChanged,onDetails,onDiagnose,onOpen})=>{
   const view=duplicateAssistantView(collisions,devices,selectedCollisionId||'',new Set(hiddenDeviceIds));
@@ -41,7 +42,7 @@ export const DuplicateDrawer:React.FC<Props>=({isOpen,onClose,collisions,devices
   return <ModalViewport className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-3 sm:p-6">
     <section role="dialog" aria-modal="true" aria-label="Duplicate IP Assistant" className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-300 bg-white text-sm text-slate-800 shadow-xl">
       <header className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 p-4">
-        <div><h2 className="text-lg font-bold">Duplicate IP Assistant</h2>{view&&<p><span className="font-mono">{view.ip}</span> · {view.active?`${view.currentAtSharedIp} devices currently share this address`:'Collision resolved'}</p>}</div>
+        <div><h2 className="text-lg font-bold">Duplicate IP Assistant</h2>{view&&<p><span className="font-mono">{view.ip}</span> · {view.active?`${view.currentAtSharedIp} inventory records at this address`:'Collision resolved'}</p>}</div>
         <button className={button} aria-label="Close Duplicate Assistant" onClick={onClose}><X className="h-4 w-4"/></button>
       </header>
       <div className="modal-body min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
@@ -58,7 +59,7 @@ export const DuplicateDrawer:React.FC<Props>=({isOpen,onClose,collisions,devices
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-all text-xs"><dt>Full MAC</dt><dd className="font-mono">{available(p.mac)}</dd><dt>Serial</dt><dd>{available(p.serial)}</dd><dt>ONVIF UUID</dt><dd className="font-mono">{available(p.uuid)}</dd><dt>Stable ID</dt><dd className="font-mono">{p.id}</dd><dt>Adapter</dt><dd>{available(p.adapter)}</dd><dt>Last seen</dt><dd>{timestamp(p.lastSeen)}</dd></dl>
             {p.hiddenFromCurrentList&&<p className="text-blue-900">Hidden from Current List. Network collision evidence is retained independently of list visibility.</p>}
             {!p.current&&!p.hiddenFromCurrentList&&<p className="text-amber-900">Historical participant; not in the current inventory. Current actions are unavailable.</p>}
-            <details className="text-xs text-slate-600"><summary className="cursor-pointer py-1">Discovery and contextual evidence</summary><p>Discovery response: {timestamp(p.discoveryAt)}</p>{p.diagnostics.length?p.diagnostics.map((c,i)=><p key={i}>{c.type}: {c.success?'Response observed':'No response confirmed'} · {timestamp(c.at)}{c.ambiguous?' · Shared-IP evidence':''}</p>):<p>Diagnostics: Not available</p>}{p.neighbors.length?p.neighbors.map((n,i)=><p key={i}>Neighbor observation: {available(n.mac)} · {n.result} · {timestamp(n.at)}</p>):<p>Neighbor observations: Not available</p>}<p>These observations do not independently prove which camera a shared-IP request reaches.</p></details>
+            <details className="text-xs text-slate-600"><summary className="cursor-pointer py-1">Discovery and contextual evidence</summary><p>Discovery response: {timestamp(p.discoveryAt)}</p>{p.diagnostics.length?p.diagnostics.map((c,i)=><p key={i}>{c.type}: {diagnosticProbeLabel(c)} · {timestamp(c.at)}{c.ambiguous?' · Shared-IP evidence':''}</p>):<p>Diagnostics: Not available</p>}{p.neighbors.length?p.neighbors.map((n,i)=><p key={i}>Neighbor observation: {available(n.mac)} · {n.result} · {timestamp(n.at)}</p>):<p>Neighbor observations: Not available</p>}<p>These observations do not independently prove which camera a shared-IP request reaches.</p></details>
             <div className="flex flex-wrap gap-2"><button className={button} disabled={!current||busy} onClick={()=>current&&onDetails(current)}>Details</button><button className={button} disabled={!current||busy} onClick={()=>current&&void run(async()=>{await onDiagnose(current);return 'Diagnostics requested. Shared-IP results remain contextual evidence.';})}>Diagnose</button><button className={button} disabled={!p.mac||busy} onClick={()=>p.mac&&void copy(p.mac,'MAC')}>Copy MAC</button><button className={button} disabled={!p.serial||busy} onClick={()=>p.serial&&void copy(p.serial,'Serial')}>Copy Serial</button><button className={button} disabled={busy} onClick={()=>void copy(p.id,'Stable ID')}>Copy ID</button><button className={button} disabled={!current||!p.access.allowed||busy} onClick={()=>current&&p.access.allowed&&onOpen(current)}>Open</button></div>
             {!p.access.allowed&&<p className="text-xs text-amber-900">{p.access.message}</p>}
           </article>})}

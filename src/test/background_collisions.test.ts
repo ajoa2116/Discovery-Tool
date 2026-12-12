@@ -38,7 +38,29 @@ async function run(){
  const fg=new SiteProjectDatabase();fg.createNewProject('foreground');fg.upsertDevice(camera('A'));fg.upsertDevice(camera('B'));await cycle(fg,[camera('A'),camera('B')],'MANUAL');await cycle(fg,[camera('A','192.168.1.168'),camera('B')],'MANUAL');check(active(fg).length===0&&fg.getDevices().every(d=>d.status==='ONLINE'),'T25 foreground resolves collision');
  const plan=ProjectReverificationEngine.plan(fg.getDevices(),[camera('A','192.168.1.168'),camera('B')]);fg.applyReverification(plan.projectDevices,plan.newDevices||[],plan.persistentChanged,false);check(plan.collisionCount===active(fg).length,'T26 Reverify agrees with active collisions');check(report(fg).rows.every(r=>!r.values.STATUS.includes('Duplicate'))&&active(fg).length===0,'T27 footer/API active count and reports agree');
  const reopened=new SiteProjectDatabase();reopened.importProjectJson(fg.exportProjectJson());check(reopened.getCollisions().length===1&&active(reopened).length===0,'T28 persisted resolved history stays resolved');
- const evidence=new SiteProjectDatabase();evidence.createNewProject('status');evidence.upsertDevice(camera('A'));evidence.upsertDevice(camera('B'));await Phase4IdentityReconciliation.execute(evidence);const a=evidence.getDeviceById('A')!;a.network.ipAddress='192.168.1.168';a.reachability={subnetClassification:'LOCAL',lastSuccessfulResponseAt:'2020-01-01T00:00:00Z'};a.diagnostics={lastRunStartedAt:now(),checks:[{type:'HTTP',targetIp:a.network.ipAddress,success:false,timestamp:now()},{type:'TCP',targetIp:a.network.ipAddress,success:false,timestamp:now()}]};await Phase4IdentityReconciliation.execute(evidence);check(a.status==='OFFLINE'||a.status==='UNREACHABLE','resolved status uses current failures, not stale successful contact');
+ for (const [completed, expected] of [[true, 'OFFLINE'], [false, 'UNKNOWN']] as const) {
+  const evidence = new SiteProjectDatabase();
+  evidence.createNewProject('status');
+  evidence.upsertDevice(camera('A'));
+  evidence.upsertDevice(camera('B'));
+  await Phase4IdentityReconciliation.execute(evidence);
+  const a = evidence.getDeviceById('A')!;
+  a.network.ipAddress = '192.168.1.168';
+  a.reachability = { subnetClassification: 'LOCAL', lastSuccessfulResponseAt: '2020-01-01T00:00:00Z' };
+  const checkedAt = now();
+  a.diagnostics = {
+   lastRunStartedAt: checkedAt,
+   ...(completed ? { lastRunCompletedAt: checkedAt } : {}),
+   checks: [
+    { type: 'HTTP', port: 80, targetIp: a.network.ipAddress, success: false, errorCategory: 'TIMEOUT', timestamp: checkedAt },
+    { type: 'TCP', port: 554, targetIp: a.network.ipAddress, success: false, errorCategory: 'CONNECTION_REFUSED', timestamp: checkedAt },
+   ],
+  };
+  await Phase4IdentityReconciliation.execute(evidence);
+  check(active(evidence).length === 0 && a.status === expected, completed
+   ? 'resolved status uses current failures, not stale successful contact'
+   : 'resolved status remains Unknown when service failures belong to an incomplete run');
+ }
  const historical=new SiteProjectDatabase();historical.createNewProject('history');historical.upsertDevice(camera('A'));historical.upsertDevice(camera('B'));await Phase4IdentityReconciliation.execute(historical);historical.getCollisions()[0].resolved=true;historical.getCollisions()[0].state='RESOLVED';const restart=new SiteProjectDatabase();restart.importProjectJson(historical.exportProjectJson());await cycle(restart,[]);check(active(restart).length===0,'historical saved shared addresses alone cannot reopen resolved collision');
  const quiet=new SiteProjectDatabase();quiet.createNewProject('quiet');quiet.upsertDevice(camera('A'));quiet.upsertDevice(camera('B'));await cycle(quiet,[camera('A'),camera('B')]);await cycle(quiet,[]);check(active(quiet).length===1,'absence of discovery responses does not resolve known collision');
  const reverify=new SiteProjectDatabase();reverify.createNewProject('reverify');reverify.upsertDevice(camera('A'));reverify.upsertDevice(camera('B'));await Phase4IdentityReconciliation.execute(reverify);const rp=ProjectReverificationEngine.plan(reverify.getDevices(),[camera('A','192.168.1.168'),camera('B')]);reverify.applyReverification(rp.projectDevices,rp.newDevices||[],rp.persistentChanged,false);check(active(reverify).length===rp.collisionCount&&active(reverify).length===0,'Reverify directly resolves existing collision with current identity evidence');

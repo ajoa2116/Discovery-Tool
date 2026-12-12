@@ -48,7 +48,30 @@ async function run(){
  const dirty=clean();dirty.updateDeviceTechnicianFields('A',{notes:'Pending'});await workflow(dirty,[camera()]).run();check(dirty.getSession().dirty,'pre-existing persistent edit stays dirty');
  for(const kind of ['TCP','PING','HTTP','HTTPS'] as const){const d=camera();d.reachability={discoveryInterface:nic()};if(kind==='TCP')d.reachability.tcpServices=[{port:80,reachable:true,testedAt:now()}];else d.diagnostics={checks:[{type:kind,targetIp:d.network.ipAddress,success:true,timestamp:now()}]};const p=clean([d]);await scan(p,[d]);check(p.getDevices()[0].status==='ONLINE',kind+'-only current evidence supports Online');}
  const stale=camera();stale.reachability={discoveryInterface:nic(),wsDiscoveryRespondedAt:'2020-01-01T00:00:00.000Z',lastSuccessfulResponseAt:'2020-01-01T00:00:00.000Z',tcpServices:[{port:80,reachable:true,testedAt:'2020-01-01T00:00:00.000Z'}]};const staleDb=clean([stale]);await scan(staleDb,[stale]);check(staleDb.getDevices()[0].status==='UNKNOWN','stale contact cannot fabricate Online');
- const failures=camera();failures.reachability={discoveryInterface:nic()};failures.diagnostics={checks:[{type:'HTTP',targetIp:failures.network.ipAddress,success:false,timestamp:now()},{type:'HTTPS',targetIp:failures.network.ipAddress,success:false,timestamp:now()}],lastRefreshAt:now(),previouslyReachableThisSession:true,consecutiveFailedRefreshes:2};const failedDb=clean([failures]);await scan(failedDb,[failures]);check(failedDb.getDevices()[0].status==='UNREACHABLE'&&failedDb.getDevices()[0].diagnostics?.consecutiveFailedRefreshes===2,'final pass preserves failure taxonomy without counting an extra refresh');
+ for (const [categorized, expected] of [[true, 'UNREACHABLE'], [false, 'UNKNOWN']] as const) {
+  const failures = camera();
+  failures.reachability = { discoveryInterface: nic() };
+  const checkedAt = now();
+  failures.diagnostics = {
+   lastRunStartedAt: checkedAt,
+   lastRunCompletedAt: checkedAt,
+   lastRefreshAt: checkedAt,
+   previouslyReachableThisSession: true,
+   consecutiveFailedRefreshes: 2,
+   checks: [
+    { type: 'HTTP', port: 80, targetIp: failures.network.ipAddress, success: false, timestamp: checkedAt,
+     ...(categorized ? { errorCategory: 'TIMEOUT' as const } : {}) },
+    { type: 'HTTPS', port: 443, targetIp: failures.network.ipAddress, success: false, timestamp: checkedAt,
+     ...(categorized ? { errorCategory: 'CONNECTION_REFUSED' as const } : {}) },
+   ],
+  };
+  const failedDb = clean([failures]);
+  await scan(failedDb, [failures]);
+  const reconciled = failedDb.getDevices()[0];
+  check(reconciled.status === expected && reconciled.diagnostics?.consecutiveFailedRefreshes === 2, categorized
+   ? 'final pass preserves failure taxonomy without counting an extra refresh'
+   : 'completed refresh with uncategorized failures remains Unknown without counting a failure');
+ }
  const oldIp=camera();oldIp.reachability={discoveryInterface:nic()};oldIp.diagnostics={checks:[{type:'HTTP',targetIp:'192.168.9.100',success:true,timestamp:now()}]};const oldDb=clean([oldIp]);await scan(oldDb,[oldIp]);check(oldDb.getDevices()[0].status==='UNKNOWN','diagnostic evidence for another IP cannot classify Online');
  const virtual=clean();await scan(virtual,[camera()],[nic('VPN','192.168.9.1',19),nic()]);check(virtual.getDevices()[0].status==='ONLINE','virtual adapter cannot override physical Ethernet');
  const historyBefore=project.getProject().auditLogs.length;const reopened=new SiteProjectDatabase();reopened.importProjectJson(project.exportProjectJsonForSave());check(reopened.getProject().auditLogs.length===historyBefore&&!reopened.getSession().dirty,'saved verification history survives reopen cleanly');

@@ -1,6 +1,6 @@
 import { MetadataWriteConflictError } from '../../shared/metadata_write_context.ts';
 import React, { useEffect, useRef, useState } from 'react';
-import { DiagnosticPresentation } from '../../shared/technician_attention.ts';
+import { DiagnosticPresentation, diagnosticProbeLabel } from '../../shared/technician_attention.ts';
 import { Device, DiagnosticCheckEvidence } from '../../types/index.ts';
 import { normalizeIPv4 } from '../../shared/address_validation.ts';
 import { X, Video, Server, Activity, Fingerprint, ExternalLink, RefreshCw, AlertTriangle, History } from 'lucide-react';
@@ -18,6 +18,7 @@ interface DeviceInspectorDrawerProps {
   projectMode?: boolean;
   diagnosticsFocus?:number;
   diagnostic?:DiagnosticPresentation;
+  sharedIp?:string;
 }
 
 /** Acknowledgment is known, but the active Project has not reverified this value. */
@@ -75,12 +76,12 @@ const statusLabels:Record<Device['status'],string>={
   UNRESPONSIVE:'Unreachable',UNREACHABLE:'Unreachable',PROVISIONING:'Working',DISCOVERED:'New Device',
 };
 const checkLabel = (check: DiagnosticCheckEvidence) => check.type === 'TCP' ? `TCP ${check.port}` : check.type.replaceAll('_', ' ');
-function discoveryConfidence(device: Device): string {
+function discoveryConfidence(device: Device, isSharedAddress: boolean): string {
   const evidence = device.reachability;
   const source = evidence?.discoverySource;
   if (device.evidenceProvenance && device.evidenceProvenance !== 'PHYSICAL_NETWORK')
     return 'Uncertain — test or support data';
-  if (device.status === 'COLLISION' || device.identityConflicts?.length ||
+  if (isSharedAddress || device.identityConflicts?.length ||
       evidence?.neighborObservations?.some(item => item.result === 'CONFLICT'))
     return 'Uncertain — conflicting address or identity evidence';
   if (source && source.ipAddress !== device.network.ipAddress)
@@ -104,7 +105,7 @@ const diagnosticTimestamp = (value: string | undefined): number | undefined => {
   return Number.isFinite(time) && new Date(time).toISOString() === value ? time : undefined;
 };
 
-export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ isOpen, onClose, device, onOpenConfigureModal, onOpenBrowserModal, onDiagnose, onUpdateDeviceLocation, projectMode, diagnosticsFocus, diagnostic }) => {
+export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ isOpen, onClose, device, onOpenConfigureModal, onOpenBrowserModal, onDiagnose, onUpdateDeviceLocation, projectMode, diagnosticsFocus, diagnostic, sharedIp }) => {
   const [activeTab, setActiveTab] = useState<'DIAGNOSTICS' | 'IDENTITY' | 'HISTORY'>('DIAGNOSTICS');
   const diagnosticsTab=useRef<HTMLButtonElement>(null);
   useEffect(()=>{if(isOpen&&diagnosticsFocus){setActiveTab('DIAGNOSTICS');diagnosticsTab.current?.focus();}},[isOpen,device?.id,diagnosticsFocus]);
@@ -125,6 +126,13 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
   };
   if (!isOpen || !device) return null;
   const checks = [...(diagnostic?.checks||device.diagnostics?.checks||[])].filter(c=>c.targetIp===device.network.ipAddress).reverse();
+  const isSharedAddress = device.status === 'COLLISION' || sharedIp === device.network.ipAddress;
+  const lastResponse = device.reachability?.lastSuccessfulResponseAt;
+  const contextualResponse = device.reachability?.tcpServices?.some(service =>
+    service.testedAt === lastResponse &&
+    (service.ambiguousIdentity || (service.targetIp !== undefined && service.targetIp !== device.network.ipAddress)));
+  const lastContact = isSharedAddress ? undefined :
+    device.diagnostics?.lastSuccessfulContactAt || (contextualResponse ? undefined : lastResponse);
   const runStartedAt = diagnosticTimestamp(device.diagnostics?.lastRunStartedAt);
   const latestChecks: DiagnosticCheckEvidence[] = [], earlierChecks: DiagnosticCheckEvidence[] = [];
   for (const check of checks) {
@@ -144,7 +152,7 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
             <p className="text-[11px] text-slate-600">{device.technician?.name || `${device.anchor.vendor} ${device.anchor.model || ''}`}</p>
           </div>
         </div>
-        <button onClick={onClose} className="p-1 text-slate-600 hover:text-slate-900"><X className="w-4 h-4" /></button>
+        <button onClick={onClose} aria-label="Close Device Inspector" className="p-1 text-slate-600 hover:text-slate-900"><X className="w-4 h-4" /></button>
       </div>
 
       <div className="flex border-b border-slate-200 bg-slate-50 px-3 text-xs gap-2">
@@ -156,7 +164,7 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
       <div className="p-4 overflow-y-auto flex-1 space-y-3 text-xs">
         <section aria-label="Discovery confidence" className="rounded border border-slate-200 p-3">
           <strong>Discovery confidence</strong>
-          <p className="mt-1">{discoveryConfidence(device)}</p>
+          <p className="mt-1">{discoveryConfidence(device, isSharedAddress)}</p>
           <p className="mt-1 text-slate-500">Discovery alone does not verify identity or current reachability.</p>
         </section>
         <section aria-label="Local Camera Location" className="rounded border border-slate-200 bg-slate-50 p-3 space-y-2">
@@ -176,24 +184,26 @@ export const DeviceInspectorDrawer: React.FC<DeviceInspectorDrawerProps> = ({ is
           <p className="text-slate-600">Network reachability does not establish browser, login, or selected-camera ownership.</p>
           {device.reachability?.subnetClassification === 'DIFFERENT_SUBNET' && <p className="rounded border border-purple-700/40 bg-purple-50 p-3 text-purple-900">{DIFFERENT_NETWORK_MESSAGE} Verification: {device.sessionVerification === 'VERIFIED' ? 'Verified evidence recorded' : 'Not Verified'}.</p>}
           <div className="grid grid-cols-2 gap-2">
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><span className="text-slate-500">Current status</span><p className="font-bold text-sky-800 mt-1">{statusLabels[device.status]}</p></div>
-            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><span className="text-slate-500">Last successful contact</span><p className="font-mono text-slate-700 mt-1 text-[10px]">{device.diagnostics?.lastSuccessfulContactAt || device.reachability?.lastSuccessfulResponseAt || 'Unknown'}</p></div>
+            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><span className="text-slate-500">Current status</span><p className="font-bold text-sky-800 mt-1">{statusLabels[device.status] ?? 'Unknown'}</p>
+              {device.sessionVerification === 'NOT_VERIFIED' && <span className="text-slate-500">Not verified in this session</span>}</div>
+            <div className="p-3 bg-slate-50 rounded-lg border border-slate-200"><span className="text-slate-500">Last successful contact</span><p className="font-mono text-slate-700 mt-1 text-[10px]">{lastContact || 'Unknown'}</p></div>
           </div>
-          {device.status === 'COLLISION' && <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-50 text-amber-900 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" />Network responses on this shared IP may be identity-ambiguous.</div>}
+          {isSharedAddress && <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-50 text-amber-900 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" />Network responses on this shared IP may be identity-ambiguous.</div>}
           <button disabled={diagnostic?.state==='Running'} onClick={() => onDiagnose(device)} className="w-full py-2 bg-sky-600 hover:bg-sky-500 rounded-lg text-white font-bold flex items-center justify-center gap-2"><RefreshCw className="w-4 h-4" />Diagnose Now</button>
           <div className="space-y-2">
-            {checks.length === 0 && <div className="p-4 text-center text-slate-500 border border-dashed border-slate-300 rounded-lg">No diagnostic checks are available for the current IP address.</div>}
+            {checks.length === 0 && <div className="p-4 text-center text-slate-500 border border-dashed border-slate-300 rounded-lg">{diagnostic?.state === 'Running' ? 'Waiting for the first check for the current IP address.' : 'No diagnostic checks are available for the current IP address.'}</div>}
             {[{ title: 'Latest diagnostic run', checks: latestChecks }, { title: 'Earlier observations', checks: earlierChecks }].map(group => group.checks.length > 0 && <section key={group.title} aria-label={group.title} className="space-y-2">
               <h4 className="font-semibold text-slate-800">{group.title}</h4>
               {group.title === 'Earlier observations' && <p className="text-slate-500">Earlier or unclassified observations; these do not establish current reachability.</p>}
             {group.checks.map((check, index) => <div key={`${check.timestamp}-${index}`} className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-              <div className="flex justify-between"><span className="font-semibold text-slate-800">{checkLabel(check)}</span><span className={check.success ? 'text-emerald-700' : 'text-slate-500'}>{check.success ? 'Responded' : check.errorCategory || 'No response'}</span></div>
+              <div className="flex justify-between"><span className="font-semibold text-slate-800">{checkLabel(check)}</span><span className={check.success && check.errorCategory !== 'CANCELLED' ? 'text-emerald-700' : 'text-slate-500'}>{diagnosticProbeLabel(check)}</span></div>
               <div className="mt-1 text-[10px] text-slate-500 font-mono flex flex-wrap gap-x-3">
+                {!check.success && check.errorCategory && <span title="Diagnostic result code">{check.errorCategory}</span>}
                 {check.httpStatus !== undefined && <span>HTTP {check.httpStatus}</span>}
                 {check.responseTimeMs !== undefined && <span>{check.responseTimeMs} ms</span>}
                 {check.certificateTrusted === false && <span className="text-amber-800">TLS: {check.certificateWarning || 'Untrusted certificate'}</span>}
-                {check.ambiguousIdentity && <span className="text-amber-800">Identity ambiguous</span>}
-                <span>{check.timestamp}</span>
+                {(check.ambiguousIdentity || isSharedAddress) && <span className="text-amber-800">Identity ambiguous</span>}
+                <span>{Number.isFinite(Date.parse(check.timestamp)) ? check.timestamp : 'Time unavailable'}</span>
               </div>
             </div>)}
             </section>)}

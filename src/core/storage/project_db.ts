@@ -315,8 +315,16 @@ export class SiteProjectDatabase {
         anchor: mergeAnchors(existing.anchor, device.anchor),
         network: { ...existing.network, ...device.network, ipAddressHistory: history },
         technician: { ...device.technician, ...existing.technician },
-        reachability: { ...existing.reachability, ...device.reachability },
-        sessionVerification: device.sessionVerification ?? (device.reachability?.lastSuccessfulResponseAt || device.reachability?.wsDiscoveryRespondedAt ? 'VERIFIED' : existing.sessionVerification),
+        // Retain old observations only when this update keeps the observed address.
+        reachability: {
+          ...(previousIp === device.network.ipAddress ? existing.reachability :
+            { neighborObservations: existing.reachability?.neighborObservations }),
+          ...device.reachability,
+        },
+        diagnostics: device.diagnostics ?? (previousIp === device.network.ipAddress ?
+          existing.diagnostics : existing.diagnostics && { checks: existing.diagnostics.checks }),
+        sessionVerification: device.sessionVerification ?? (device.reachability?.lastSuccessfulResponseAt || device.reachability?.wsDiscoveryRespondedAt
+          ? 'VERIFIED' : previousIp === device.network.ipAddress ? existing.sessionVerification : 'NOT_VERIFIED'),
         lastSeenAt: new Date().toISOString(),
       };
       storedDevice = devices[existingIndex];
@@ -333,7 +341,11 @@ export class SiteProjectDatabase {
       storedDevice.anchor = mergeAnchors(candidate.anchor,storedDevice.anchor);
       storedDevice.network.ipAddressHistory = Array.from(new Set([...(candidate.network.ipAddressHistory || [candidate.network.ipAddress]), ...(storedDevice.network.ipAddressHistory || [storedDevice.network.ipAddress])]));
       storedDevice.technician = { ...candidate.technician, ...storedDevice.technician };
-      storedDevice.reachability = { ...candidate.reachability, ...storedDevice.reachability };
+      storedDevice.reachability = {
+        ...(candidate.network.ipAddress === storedDevice.network.ipAddress ? candidate.reachability :
+          { neighborObservations: candidate.reachability?.neighborObservations }),
+        ...storedDevice.reachability,
+      };
       affectedTargets.add(candidate.id);
       devices.splice(i, 1);
     }
@@ -360,11 +372,29 @@ export class SiteProjectDatabase {
       subnetClassification:relationship.subnetClassification,
       relationshipAdapter:clone(relationship.relationshipAdapter),
       pairEligibility:clone(relationship.pairEligibility)}:current.reachability;
-    return this.upsertDevice({...current,diagnostics:observed.diagnostics,
+    const diagnostic=observed.diagnostics;
+    const runStart=Date.parse(diagnostic?.lastRunStartedAt ?? '');
+    const runEnd=Date.parse(diagnostic?.lastRunCompletedAt ?? '');
+    const overlappedCollision=this.session.project.collisions.some(record=>{
+      if(record.ipAddress!==current.network.ipAddress)return false;
+      const detected=Date.parse(record.detectedAt);
+      const transition=Date.parse(record.updatedAt ?? record.detectedAt);
+      return detected<=runEnd&&transition>=runStart;
+    });
+    const sharedAddress=overlappedCollision||current.status==='COLLISION'||this.getDevices().some(device=>
+      device.id!==current.id&&device.network.ipAddress===current.network.ipAddress);
+    const diagnostics=sharedAddress&&diagnostic ? {
+      ...diagnostic,
+      lastSuccessfulContactAt:current.diagnostics?.lastSuccessfulContactAt,
+      checks:diagnostic.checks.map(check=>check.targetIp===current.network.ipAddress&&
+        (!diagnostic.lastRunStartedAt||check.timestamp>=diagnostic.lastRunStartedAt)
+        ? {...check,ambiguousIdentity:true} : check),
+    } : diagnostic;
+    return this.upsertDevice({...current,diagnostics,
       reachability,
-      status:current.status==='COLLISION'?'COLLISION':observed.status,
-      statusMessage:current.status==='COLLISION'?current.statusMessage:observed.statusMessage,
-      sessionVerification:observed.sessionVerification},'DEVICE_ADDED',true);
+      status:sharedAddress?current.status:observed.status,
+      statusMessage:sharedAddress?current.statusMessage:observed.statusMessage,
+      sessionVerification:sharedAddress?current.sessionVerification:observed.sessionVerification},'DEVICE_ADDED',true);
   }
 
   public updateDeviceTechnicianFields(id: string, fields: { name?: string; location?: string; notes?: string }): Device {

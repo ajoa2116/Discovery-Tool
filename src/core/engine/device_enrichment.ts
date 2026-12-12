@@ -150,16 +150,18 @@ export class WindowsDeviceEnricher implements DeviceEnricher {
     if (options.signal?.aborted) return device;
     const advertisedPort = device.network.port > 0 ? device.network.port : undefined;
     const ports = Array.from(new Set([advertisedPort, 80, 443].filter((port): port is number => Boolean(port))));
-    const services = await this.reachability.probe(device.network.ipAddress, {
+    const targetIp = device.network.ipAddress;
+    const services = await this.reachability.probe(targetIp, {
       ports,
       timeoutMs: 800,
       signal: options.signal,
       localAddress: nic?.ipAddress,
     });
+    if (options.signal?.aborted || device.network.ipAddress !== targetIp) return device;
     const successful = services.filter(service => service.reachable);
     const evidence: ReachabilityEvidence = {
       ...device.reachability,
-      tcpServices: services,
+      tcpServices: services.map(service => ({ ...service, targetIp })),
       lastSuccessfulResponseAt: successful.at(-1)?.testedAt || device.reachability?.lastSuccessfulResponseAt,
     };
     device.reachability = evidence;

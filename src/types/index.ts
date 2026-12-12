@@ -132,7 +132,7 @@ export interface ReachabilityEvidence {
   wsDiscoveryRespondedAt?: string;
   httpReachableAt?: string;
   httpsReachableAt?: string;
-  tcpServices?: Array<{ port: number; reachable: boolean; testedAt: string }>;
+  tcpServices?: Array<{ port: number; reachable: boolean; testedAt: string; targetIp?: string; ambiguousIdentity?: boolean }>;
   lastSuccessfulResponseAt?: string;
   discoveryInterface?: {
     name: string;

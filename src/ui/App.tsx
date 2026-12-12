@@ -834,7 +834,9 @@ export default function App() {
   });
 
   const selectedDevicesList = (project?.devices || []).filter((d) => selectedDeviceIds.has(d.id));
-  const activeCollisionsCount = project?.collisions.filter(isActiveCollision).length || 0;
+  const activeCollisions = project?.collisions.filter(isActiveCollision) ?? [];
+  const activeCollisionsCount = activeCollisions.length;
+  const inspectorDevice = project?.devices.find(d=>d.id===selectedDeviceForInspector?.id)||selectedDeviceForInspector;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f4f6f8] text-slate-800 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased">
@@ -1043,10 +1045,11 @@ export default function App() {
         key={`location-project-${locationProjectOwner.generation}`}
         isOpen={selectedDeviceForInspector !== null}
         onClose={() => setSelectedDeviceForInspector(null)}
-        device={project?.devices.find(d=>d.id===selectedDeviceForInspector?.id)||selectedDeviceForInspector}
+        device={inspectorDevice}
+        sharedIp={activeCollisions.find(c=>c.ipAddress===inspectorDevice?.network.ipAddress)?.ipAddress}
         onUpdateDeviceLocation={handleUpdateDeviceLocation}
         diagnosticsFocus={diagnosticsFocus}
-        diagnostic={selectedDeviceForInspector?diagnosticPresentation(project?.devices.find(d=>d.id===selectedDeviceForInspector.id)||selectedDeviceForInspector,taskSnapshot,diagnosticRequests[selectedDeviceForInspector.id]):undefined}
+        diagnostic={inspectorDevice?diagnosticPresentation(inspectorDevice,taskSnapshot,diagnosticRequests[inspectorDevice.id]):undefined}
         onOpenConfigureModal={(dev) => {
           setSelectedDeviceForInspector(null);
           openNetworkConfiguration(dev);

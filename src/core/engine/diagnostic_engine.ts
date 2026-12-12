@@ -151,21 +151,25 @@ export class DeviceDiagnosticEngine {
     const startedAt = new Date().toISOString();
     const adapter = device.reachability?.relationshipAdapter || device.reachability?.discoveryInterface;
     const runEvidence: DiagnosticCheckEvidence[] = [];
-    const alreadyReachableThisSession = device.sessionVerification !== 'NOT_VERIFIED' && (
+    const alreadyReachableThisSession = device.sessionVerification !== 'NOT_VERIFIED' && device.sessionVerification !== 'NOT_FOUND' && (
       device.status === 'ONLINE' || device.status === 'AUTHENTICATED' || Boolean(device.reachability?.lastSuccessfulResponseAt)
     );
     device.diagnostics = {
       ...device.diagnostics,
       checks: device.diagnostics?.checks || [],
       lastRunStartedAt: startedAt,
+      lastRunCompletedAt: undefined,
       previouslyReachableThisSession: device.diagnostics?.previouslyReachableThisSession || alreadyReachableThisSession,
     };
     const record = (evidence: DiagnosticCheckEvidence) => {
       evidence.originatingAdapter = adapter;
-      evidence.ambiguousIdentity = Boolean(options.ambiguousIdentity);
+      evidence.ambiguousIdentity = Boolean(evidence.ambiguousIdentity || options.ambiguousIdentity || device.status === 'COLLISION');
       runEvidence.push(evidence);
       device.diagnostics!.checks = [...device.diagnostics!.checks, evidence].slice(-100);
-      if (evidence.success && !evidence.ambiguousIdentity) device.diagnostics!.lastSuccessfulContactAt = evidence.timestamp;
+      if (!options.signal?.aborted && evidence.targetIp === device.network.ipAddress &&
+          evidence.success && !evidence.ambiguousIdentity && !evidence.errorCategory) {
+        device.diagnostics!.lastSuccessfulContactAt = evidence.timestamp;
+      }
       options.onEvidence?.(evidence, device);
     };
 
@@ -181,6 +185,7 @@ export class DeviceDiagnosticEngine {
       ...tcpPorts.map(port => this.providers.tcp.check(device.network.ipAddress, { port, timeoutMs: 1000, signal: options.signal, localAddress: adapter?.ipAddress })),
     ];
     await Promise.all(checks.map(async check => record(await check)));
+    if (options.signal?.aborted) return device;
     this.deriveStatus(device, runEvidence, Boolean(options.isRefresh));
     device.diagnostics.lastRunCompletedAt = new Date().toISOString();
     if (options.isRefresh) device.diagnostics.lastRefreshAt = device.diagnostics.lastRunCompletedAt;
@@ -190,8 +195,18 @@ export class DeviceDiagnosticEngine {
   public deriveStatus(device: Device, evidence: DiagnosticCheckEvidence[], isRefresh: boolean): void {
     if (device.status === 'COLLISION') return;
     if (device.reachability?.subnetClassification === 'DIFFERENT_SUBNET') { device.status = 'DIFFERENT_SUBNET'; device.statusMessage = DIFFERENT_NETWORK_MESSAGE; return; }
-    const positive = evidence.some(check => check.success && !check.ambiguousIdentity);
-    const supported = evidence.filter(check => check.type !== 'PING' && check.type !== 'ONVIF_WS_DISCOVERY' && !check.ambiguousIdentity);
+    const current = evidence.filter(check => check.targetIp === device.network.ipAddress &&
+      !check.ambiguousIdentity && check.errorCategory !== 'CANCELLED');
+    const positive = current.some(check => check.success && !check.errorCategory);
+    // Repeated observations of one endpoint provide only one negative signal.
+    // Local errors and responses that could not be interpreted do not count.
+    const negativeEndpoints = new Set<number>();
+    for (const check of current) {
+      if (check.success || check.transportReachable || check.type === 'PING' || check.type === 'ONVIF_WS_DISCOVERY') continue;
+      if (check.errorCategory !== 'TIMEOUT' && check.errorCategory !== 'CONNECTION_REFUSED') continue;
+      const port = check.port ?? (check.type === 'HTTP' ? 80 : check.type === 'HTTPS' ? 443 : undefined);
+      if (port !== undefined && Number.isInteger(port) && port >= 1 && port <= 65535) negativeEndpoints.add(port);
+    }
     if (positive) {
       device.status = 'ONLINE';
       device.sessionVerification = 'VERIFIED';
@@ -199,12 +214,13 @@ export class DeviceDiagnosticEngine {
       device.diagnostics!.consecutiveFailedRefreshes = 0;
       return;
     }
-    if (isRefresh && device.diagnostics?.previouslyReachableThisSession && supported.length >= 2) {
+    if (isRefresh && device.sessionVerification !== 'NOT_VERIFIED' && device.sessionVerification !== 'NOT_FOUND' &&
+        device.diagnostics?.previouslyReachableThisSession && negativeEndpoints.size >= 2) {
       device.diagnostics.consecutiveFailedRefreshes = (device.diagnostics.consecutiveFailedRefreshes || 0) + 1;
       device.status = 'UNREACHABLE';
       return;
     }
-    if (device.sessionVerification === 'VERIFIED' && supported.length >= 2 && supported.every(check => !check.success)) device.status = 'OFFLINE';
+    if (device.sessionVerification === 'VERIFIED' && negativeEndpoints.size >= 2) device.status = 'OFFLINE';
     else device.status = 'UNKNOWN';
   }
 }
