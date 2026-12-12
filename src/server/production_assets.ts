@@ -1,15 +1,16 @@
 import express, {Router} from 'express';
-import {existsSync} from 'node:fs';
+import {statSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 /** Resolve release assets relative to the application, never a technician's current directory. */
 export const productionAssetRoot=fileURLToPath(new URL('../../dist/',import.meta.url));
+export function hasProductionIndex(root=productionAssetRoot){try{const index=statSync(join(root,'index.html'));return index.isFile()&&index.size>0;}catch{return false;}}
 export function productionAssets(root=productionAssetRoot){
   const router=Router();
   router.use('/api',(_req,res)=>res.status(404).json({error:'This application endpoint does not exist.'}));
   router.get('/',(_req,res,next)=>{
-    if(!existsSync(join(root,'index.html')))return res.status(503).type('text').send('The application UI has not been built. Run npm run build in the application folder, then restart.');
+    if(!hasProductionIndex(root))return res.status(503).type('text').send('The application UI has not been built. Run npm run build in the application folder, then restart.');
     next();
   });
   router.use(express.static(root,{index:'index.html'}));

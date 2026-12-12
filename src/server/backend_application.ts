@@ -4,11 +4,9 @@ import { registerProjectExportRoutes } from './project_export_routes.ts';
 import {createCurrentListRouter} from './current_list_routes.ts';
 import {hasIdentity} from '../shared/identity_policy.ts';
 import { pairBlocksMonitoring } from '../core/engine/incremental_discovery_monitor.ts';
-import {existsSync} from 'node:fs';
-import {join} from 'node:path';
 import {readBuildIdentity} from '../core/readiness/build_identity.ts';
 import {PowerShellWindowsNetworkAdapterService} from '../core/network/windows_adapter_service.ts';
-import { productionAssets, productionAssetRoot } from './production_assets.ts';
+import { hasProductionIndex, productionAssets } from './production_assets.ts';
 import { TaskManager } from '../core/tasks/task_manager.ts';
 import { OperationTasks } from '../core/tasks/operation_tasks.ts';
 import { taskHttpIntegration } from './task_routes.ts';
@@ -159,7 +157,7 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
     portAvailable:async port=>port===3001&&server?.listening === true,
     enumerateAdapters:async()=> (await pairService.getEligibleAdapters()).filter(adapter=>adapter.ipv4Addresses.length>0).length,
     isAdministrator:()=>new PowerShellWindowsNetworkAdapterService().isAdministrator(),
-    productionAssetsAvailable:async()=>existsSync(join(productionAssetRoot,'index.html')),
+    productionAssetsAvailable:async()=>hasProductionIndex(),
     recoveryRequired:async()=>recoveryRequiresReview(recoveryInspected,pairService.getStatus()),
     operationActive:async()=>tasks.snapshot().active>0||supportTrace.isActive()||Boolean(receiveMatrix?.isActive()),
     production:process.env.NODE_ENV==='production',build:buildIdentity
