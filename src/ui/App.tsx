@@ -438,15 +438,22 @@ export default function App() {
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       const epoch = scanEpoch.current;
+      const monitoringRevisionAtPoll = diagnosticRefreshRevision.current;
+      const markMonitoringUnavailable = () => {
+        // A failed poll provides no newer monitoring sample.
+        if (monitoringRevisionAtPoll === diagnosticRefreshRevision.current) {
+          setDiagnosticRefresh(current => ({ ...current, status: 'UNAVAILABLE' }));
+        }
+      };
       try {
         const { response, body } = await requestJson('http://localhost:3001/api/discovery/status', { signal: controller.signal }, fetch, 5000);
         if (!response.ok || !body || typeof body !== 'object' || !('foreground' in body) || !isForegroundSnapshot(body.foreground)) throw Error('Invalid foreground status');
         if (active && epoch === scanEpoch.current && !quickStartPending.current) {
           setScanStatusUnavailable(false); acceptForeground(body.foreground);
           if ('monitoring' in body && body.monitoring && typeof body.monitoring === 'object' && 'enabled' in body.monitoring && typeof body.monitoring.enabled === 'boolean' && 'running' in body.monitoring && typeof body.monitoring.running === 'boolean' && 'intervalMs' in body.monitoring && typeof body.monitoring.intervalMs === 'number') publishDiagnosticRefresh(body.monitoring as UiMonitoringStatus);
-          else publishDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));
+          else markMonitoringUnavailable();
         }
-      } catch { if (active) {setScanStatusUnavailable(true);publishDiagnosticRefresh(current=>({...current,status:'UNAVAILABLE'}));} }
+      } catch { if (active) {setScanStatusUnavailable(true);markMonitoringUnavailable();} }
       finally { if (active) timer = setTimeout(poll, 3000); }
     };
     void poll();
