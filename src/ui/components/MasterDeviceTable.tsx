@@ -1,3 +1,4 @@
+import { canonicalMac } from '../../shared/identity_policy.ts';
 import { MetadataWriteConflictError } from '../../shared/metadata_write_context.ts';
 import { allVisibleSelected } from '../../shared/device_selection.ts';
 import React, { useState, useRef } from 'react';
@@ -191,7 +192,7 @@ export const MasterDeviceTable: React.FC<MasterDeviceTableProps> = ({
   };
 
   const isAllSelected = allVisibleSelected(selectedDeviceIds, new Set(devices.map(device => device.id)));
-  const lastSix = (device: Device) => { const value = device.anchor.macAddress?.replace(/[^0-9a-f]/gi, '').toUpperCase(); return value && value.length === 12 ? value.slice(-6) : null; };
+  const lastSix = (device: Device) => canonicalMac(device.anchor.macAddress)?.replaceAll(':','').slice(-6).toUpperCase() ?? null;
   const configured = (device: Device) => device.configuredState?.manualOverride ?? device.configuredState?.inferred ?? null;
   const visible = (column: TableColumnId) => visibleColumns.includes(column);
 

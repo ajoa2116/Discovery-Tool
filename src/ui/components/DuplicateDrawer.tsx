@@ -18,15 +18,15 @@ const timestamp=(value?:string)=>value&&Number.isFinite(Date.parse(value))?new D
 export const DuplicateDrawer:React.FC<Props>=({isOpen,onClose,collisions,devices,selectedCollisionId,hiddenDeviceIds=[],onChanged,onDetails,onDiagnose,onOpen})=>{
   const view=duplicateAssistantView(collisions,devices,selectedCollisionId||'',new Set(hiddenDeviceIds));
   const [busy,setBusy]=useState(false),[message,setMessage]=useState('');
-  const controller=useRef<AbortController|null>(null),owner=useRef('');
+  const controller=useRef<AbortController|null>(null),owner=useRef(''),activeAction=useRef<object|null>(null);
   const key=JSON.stringify([isOpen,selectedCollisionId]);owner.current=key;
-  useEffect(()=>{setBusy(false);setMessage('');return()=>controller.current?.abort();},[key]);
+  useEffect(()=>{setBusy(false);setMessage('');return()=>{activeAction.current=null;controller.current?.abort();};},[key]);
   if(!isOpen)return null;
   const run=async(action:()=>Promise<string>)=>{
-    const started=key;setBusy(true);setMessage('');
-    try{const result=await action();if(owner.current===started)setMessage(result);}
-    catch(error){if(owner.current===started)setMessage(error instanceof Error&&error.name==='TimeoutError'?'The check timed out. Current evidence remains unchanged until discovery completes.':error instanceof Error?error.message:'The action could not complete.');}
-    finally{if(owner.current===started)setBusy(false);}
+    const started=key,token={};activeAction.current=token;const current=()=>owner.current===started&&activeAction.current===token;setBusy(true);setMessage('');
+    try{const result=await action();if(current())setMessage(result);}
+    catch(error){if(current())setMessage(error instanceof Error&&error.name==='TimeoutError'?'The check timed out. Current evidence remains unchanged until discovery completes.':error instanceof Error?error.message:'The action could not complete.');}
+    finally{if(current())setBusy(false);}
   };
   const refresh=()=>run(async()=>{
     if(!view)return 'This collision is no longer available.';

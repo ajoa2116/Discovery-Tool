@@ -11,7 +11,7 @@ export const sameDiscoveryIdentity = (left:Device,right:Device):boolean => !conf
 export const matchesAdvancedScanFilters = (device: Device, filters: AdvancedScanRequest['filters']) => {
   const mac = device.anchor.macAddress?.toLowerCase() || '';
   const prefix = (filters.macPrefix || '').trim().toLowerCase().replace(/-/g, ':');
-  if (prefix && !mac.startsWith(prefix)) return false;
+  if (prefix && !(prefix.includes(':') ? mac : mac.replaceAll(':','')).startsWith(prefix)) return false;
   if (filters.manufacturer && filters.manufacturer.trim() && filters.manufacturer.trim() !== 'Any' && !device.anchor.vendor.toLowerCase().includes(filters.manufacturer.trim().toLowerCase())) return false;
   return !((filters.onlyLikelyCameras || !filters.includeUnknownDevices) && !hasCctvEvidence(device));
 };

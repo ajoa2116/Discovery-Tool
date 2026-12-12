@@ -1,3 +1,4 @@
+import { canonicalMac } from './identity_policy.ts';
 import { Device } from '../types/index.ts';
 import { ipv4Number } from './address_validation.ts';
 
@@ -11,7 +12,7 @@ function value(device: Device, column: DeviceSortColumn): string | number | null
     case 'NAME': return known(device.technician?.name) ?? known(device.anchor.model) ?? known(device.anchor.vendor);
     case 'STATUS': return known(statusLabel(device));
     case 'IP': return ipv4Number(device.network.ipAddress);
-    case 'LAST_6': { const mac = device.anchor.macAddress?.trim().replace(/[:-]/g, ''); return mac && /^[a-f\d]{12}$/i.test(mac) ? mac.slice(-6).toLowerCase() : null; }
+    case 'LAST_6': return canonicalMac(device.anchor.macAddress)?.replaceAll(':','').slice(-6) ?? null;
     case 'CONFIGURED': { const state = device.configuredState?.manualOverride ?? device.configuredState?.inferred; return state == null ? null : Number(state); }
     case 'SERIAL': return known(device.anchor.serialNumber);
   }
