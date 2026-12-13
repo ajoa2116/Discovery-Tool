@@ -57,7 +57,7 @@ export const NewDeviceNotification: React.FC<NewDeviceNotificationProps> = ({
         <button
           onClick={onIgnore}
           className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
-          title="Ignore device"
+          title="Ignore device" aria-label="Ignore device"
         >
           <X className="w-4 h-4" />
         </button>

@@ -28,7 +28,7 @@ export function Tasks({onResult,navigation,onSnapshot,onOpen,onDiagnostic}:{onRe
       try{const {response,body}=await requestJson('http://localhost:3001/api/tasks',{signal:controller.signal},fetch,5000);const data=body as Snapshot;
         if(!response.ok||!Array.isArray(data?.tasks)||!Number.isInteger(data.active)||!Number.isInteger(data.attention))throw Error();
         if(!controller.signal.aborted&&generation===revision.current){setSnapshot(data);setObservedSnapshot(true);setUnavailable(false);}
-      }catch{if(!controller.signal.aborted)setUnavailable(true);}
+      }catch{if(!controller.signal.aborted&&generation===revision.current)setUnavailable(true);}
       if(!controller.signal.aborted)timer=setTimeout(poll,1500);
     };void poll();return()=>{controller.abort();cancelController.current?.abort();clearTimeout(timer);};
   },[]);
