@@ -1,5 +1,6 @@
 /** Deadline covers both receiving headers and reading JSON, even if a transport ignores abort. */
 export async function requestJson(url: string, init: RequestInit = {}, fetcher: typeof fetch = fetch, timeoutMs = 15000): Promise<{ response: Response; body: unknown }> {
+  if (init.signal?.aborted) throw new DOMException('Request cancelled','AbortError');
   const controller = new AbortController();
   const parent = init.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;

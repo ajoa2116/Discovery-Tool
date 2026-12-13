@@ -2,7 +2,7 @@ import React from 'react';
 
 export class ApplicationErrorBoundary extends React.Component<React.PropsWithChildren, {failed:boolean}> {
   state = {failed:false};
-  private reference = `UI-${crypto.randomUUID()}`;
+  private reference = `UI-${(globalThis.crypto?.randomUUID?.() ?? (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)))}`;
   static getDerivedStateFromError() { return {failed:true}; }
   componentDidCatch() { console.error(`UI render failure. Reference: ${this.reference}`); }
   render() {

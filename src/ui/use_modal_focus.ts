@@ -30,7 +30,7 @@ export function useModalFocus(open: boolean, busy: boolean, dialog: RefObject<HT
       document.removeEventListener('keydown', keydown, true); document.removeEventListener('focusin', focusin);
       siblings.forEach((node, index) => { node.inert = inert[index]; });
       releaseScroll();
-      if (previous?.isConnected) previous.focus();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [open, dialog]);
 }
