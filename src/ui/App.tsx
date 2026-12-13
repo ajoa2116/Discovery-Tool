@@ -635,8 +635,7 @@ export default function App() {
         download: (content, downloadFilename) => {
           if (!isCurrent()||exportBlocked()) return;
           const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
-          const anchor = document.createElement('a');
-          anchor.href = url; anchor.download = downloadFilename; try { anchor.click(); } finally { URL.revokeObjectURL(url); }
+          try { const anchor = document.createElement('a'); anchor.href = url; anchor.download = downloadFilename; anchor.click(); } finally { URL.revokeObjectURL(url); }
           report('Project download started. Verify the file was saved.');
         },
       });
