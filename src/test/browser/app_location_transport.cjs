@@ -2,6 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http'),assert=require('node:assert/strict');
 const {chromium}=require('playwright-core');
 const ts=require('typescript');
+const syntheticStartupOnly=process.argv[2]==='--synthetic-startup-only';
 const nameOwnerOnly=process.argv[2]==='--open-name-owner-only';
 const reverifyRefreshOnly=process.argv[2]==='--reverify-refresh-only';
 const reverifyOwnerOnly=process.argv[2]==='--reverify-owner-only';
@@ -13,7 +14,7 @@ const creationInterlockOnly=process.argv[2]==='--creation-interlock-only';
 const creationOnly=process.argv[2]==='--creation-feedback-only';
 const openInterlockOnly=process.argv[2]==='--open-interlock-only';
 const savedEventOnly=process.argv[2]==='--stale-saved-event-only';
-assert.deepEqual(process.argv.slice(2),creationInterlockOnly?['--creation-interlock-only']:creationOnly?['--creation-feedback-only']:openInterlockOnly?['--open-interlock-only']:savedEventOnly?['--stale-saved-event-only']:saveOwnerOnly?['--save-owner-only']:nameOwnerOnly?['--open-name-owner-only']:reverifyRefreshOnly?['--reverify-refresh-only']:reverifyOwnerOnly?['--reverify-owner-only']:replacementOwnerOnly?['--replacement-owner-only']:cancelAckOnly?['--cancel-ack-only']:acceptedAfterCloseOnly?['--accepted-after-close-only']:[],'Unsupported fixture selector');
+assert.deepEqual(process.argv.slice(2),syntheticStartupOnly?['--synthetic-startup-only']:creationInterlockOnly?['--creation-interlock-only']:creationOnly?['--creation-feedback-only']:openInterlockOnly?['--open-interlock-only']:savedEventOnly?['--stale-saved-event-only']:saveOwnerOnly?['--save-owner-only']:nameOwnerOnly?['--open-name-owner-only']:reverifyRefreshOnly?['--reverify-refresh-only']:reverifyOwnerOnly?['--reverify-owner-only']:replacementOwnerOnly?['--replacement-owner-only']:cancelAckOnly?['--cancel-ack-only']:acceptedAfterCloseOnly?['--accepted-after-close-only']:[],'Unsupported fixture selector');
 const repo=path.resolve(__dirname,'../../..'),entry='/src/test/browser/app_location_transport.html';
 
 
@@ -122,7 +123,8 @@ async function pageFixture(){
  const f={context,page:null,errors:[],teardown:false};
  await context.route('**/*',async route=>{const request=route.request();if(!allowed(request.url(),request.method())){boundary.push('browser-denied:'+request.url());await route.abort('blockedbyclient');return;}await route.continue();});
  await context.routeWebSocket('**',socket=>{boundary.push('browser-websocket-denied:'+socket.url());socket.close();});
- await context.addInitScript(installFixture);
+ if(syntheticStartupOnly) await context.addInitScript(installFixture,origin);
+ else await context.addInitScript(installFixture);
  const p=f.page=await context.newPage();
  p.on('pageerror',e=>f.errors.push({kind:'page',text:String(e),teardown:f.teardown}));
  p.on('console',m=>{if(m.type()==='error')f.errors.push({kind:'console',text:m.text(),teardown:f.teardown});});
@@ -185,7 +187,54 @@ async function check(family,name,run,expectedConsole=false){
  if(boundary.length||f?.errors.some(e=>e.kind==='page'))throw Error('Transport or React safety failure');
  // Independent application assertions may fail; remaining cases use fresh isolated contexts.
 }
+async function syntheticStartup(p){
+ assert.equal(await p.title(),'Synthetic Startup | CCTV Network Assistant');
+ const rows=p.getByRole('table').locator('tbody tr');
+ const cameraRow=name=>rows.filter({has:button(p,'Edit name for '+name)});
+ const checkbox=name=>cameraRow(name).getByRole('checkbox');
+ const rowNames=()=>rows.getByRole('button',{name:/^Edit name for Camera [AB]$/}).evaluateAll(buttons=>
+   buttons.map(button=>button.getAttribute('aria-label')));
+ assert.deepEqual(await rowNames(),['Edit name for Camera A','Edit name for Camera B']);
+ await checkbox('Camera A').check();
+
+ const sort=p.getByRole('table').getByRole('columnheader',{name:'Name',exact:true});
+ const sortButton=sort.getByRole('button',{name:'Name',exact:true});
+ await sortButton.click();
+ assert.equal(await sort.getAttribute('aria-sort'),'ascending');
+ await sortButton.click();
+ assert.equal(await sort.getAttribute('aria-sort'),'descending');
+ assert.deepEqual(await rowNames(),['Edit name for Camera B','Edit name for Camera A']);
+ assert.equal(await checkbox('Camera A').isChecked(),true);
+ assert.equal(await checkbox('Camera B').isChecked(),false);
+
+ const search=p.getByRole('textbox',{name:'Search devices',exact:true});
+ await search.fill('Camera B');
+ await cameraRow('Camera A').waitFor({state:'hidden'});
+ assert.deepEqual(await rowNames(),['Edit name for Camera B']);
+ assert.equal(await checkbox('Camera B').isChecked(),false);
+ await search.clear();
+ await cameraRow('Camera A').waitFor();
+ assert.equal(await checkbox('Camera A').isChecked(),true);
+
+ await p.evaluate(()=>{
+   const fixture=window.__appTransport;
+   const session=fixture.snapshot();
+   session.project.devices[0].technician.location='Synthetic lobby refresh';
+   fixture.session=session;
+   fixture.emit('PROJECT_SESSION_CHANGED',{session:fixture.snapshot()});
+ });
+ await inspect(p);
+ const inspector=p.getByRole('dialog',{name:'Device Inspector',exact:true});
+ await inspector.getByText('Synthetic lobby refresh',{exact:true}).waitFor();
+ await inspector.getByRole('button',{name:'Close Device Inspector',exact:true}).click();
+ await inspector.waitFor({state:'hidden'});
+ assert.equal(await checkbox('Camera A').isChecked(),true);
+}
 async function suite(){
+ if(syntheticStartupOnly){
+   await check(18,'synthetic inventory startup, sorting, filtering, selection and inspector',syntheticStartup);
+   return;
+ }
  for(const operation of ['new','from-current'])for(const outcome of ['success','400','409','transport','json','500','refresh-failed','obsolete'])
  await check(16,operation+' feedback '+outcome,async p=>{
    const label=operation==='new'?'New Project':'Create Project from Current Results',path='/api/project/'+operation;
@@ -1256,7 +1305,7 @@ async function suite(){
 (async()=>{let fatal;
  try{await setup();await suite();}catch(e){fatal=String(e.stack);console.error(fatal);}
  finally{try{await cleanup();}catch(e){fatal=String(e.stack);console.error('CLEANUP UNCERTAIN; preserve '+root+': '+fatal);}}
- const families=Object.fromEntries(Array.from({length:17},(_,i)=>{const rows=results.filter(r=>r.family===i+1);return[i+1,{passed:rows.filter(r=>r.status==='passed').length,failed:rows.filter(r=>r.status==='failed').length,status:!rows.length?(creationInterlockOnly||creationOnly||openInterlockOnly||savedEventOnly||saveOwnerOnly||nameOwnerOnly||reverifyRefreshOnly||reverifyOwnerOnly||replacementOwnerOnly||cancelAckOnly||acceptedAfterCloseOnly?'not-executed-filter':'blocked'):rows.some(r=>r.status==='failed')?'failed':'passed'}];}));
+ const families=Object.fromEntries((syntheticStartupOnly?[18]:Array.from({length:17},(_,i)=>i+1)).map(family=>{const rows=results.filter(r=>r.family===family);return[family,{passed:rows.filter(r=>r.status==='passed').length,failed:rows.filter(r=>r.status==='failed').length,status:!rows.length?(creationInterlockOnly||creationOnly||openInterlockOnly||savedEventOnly||saveOwnerOnly||nameOwnerOnly||reverifyRefreshOnly||reverifyOwnerOnly||replacementOwnerOnly||cancelAckOnly||acceptedAfterCloseOnly?'not-executed-filter':'blocked'):rows.some(r=>r.status==='failed')?'failed':'passed'}];}));
  console.log(JSON.stringify({families,results,summaries,boundary,contextsCreated:contexts.length,cleanupConfirmed:closed,listenerClosed:server?!server.listening:null,browserDisconnected:browser?!browser.isConnected():null,fixtureRoot:root,remainingFixtureRoot:root?fs.existsSync(root):false,removedOwnedFiles:removedFiles,fatal},null,2));
- if(fatal||results.length!==(creationInterlockOnly?20:creationOnly?16:openInterlockOnly?11:savedEventOnly?1:saveOwnerOnly?34:nameOwnerOnly?1:reverifyRefreshOnly?7:reverifyOwnerOnly?12:replacementOwnerOnly?41:cancelAckOnly?27:acceptedAfterCloseOnly?1:130)||results.some(r=>r.status==='failed'))process.exitCode=1;
+ if(fatal||results.length!==(syntheticStartupOnly?1:creationInterlockOnly?20:creationOnly?16:openInterlockOnly?11:savedEventOnly?1:saveOwnerOnly?34:nameOwnerOnly?1:reverifyRefreshOnly?7:reverifyOwnerOnly?12:replacementOwnerOnly?41:cancelAckOnly?27:acceptedAfterCloseOnly?1:130)||results.some(r=>r.status==='failed'))process.exitCode=1;
 })();
