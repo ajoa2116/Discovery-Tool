@@ -11,7 +11,7 @@ const build=async(nextScope=scope,nextInformation=information)=>{
  const token=previewState.begin(makeRequest(nextScope,nextInformation));
  setBusy(true);setError('');
  try{
-  const r=await fetch('http://localhost:3001/api/reports/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(token.request)}),data=await r.json();
+  const r=await fetch('http://localhost:3001/api/reports/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(token.request)}),data=await r.json().catch(()=>null);
   if(!r.ok)throw Error(data?.error?.presentation?.message||data?.error||'The report could not be created.');
   if(!Array.isArray(data?.columns)||!Array.isArray(data?.rows))throw Error('The report preview response was incomplete.');
   if(previewState.accept(token,data.generation))setPreview(data);
