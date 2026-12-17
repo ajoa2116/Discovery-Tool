@@ -35,8 +35,15 @@ export const DuplicateDrawer:React.FC<Props>=({isOpen,onClose,collisions,devices
     if(!response.ok)throw Error('Collision recheck could not complete. Refresh the current project and retry.');
     if(current.signal.aborted)return '';
     await onChanged();
-    const result=body as {outcome:string;reason?:string};
-    return result.outcome==='COMPLETED'?'Discovery check completed. The state below reflects current identity evidence.':result.outcome==='SKIPPED'?`Check deferred: ${result.reason||'another operation is active'}. Retry when it finishes.`:'Discovery check failed. Existing collision evidence is retained; retry when discovery is available.';
+    const result = body as { outcome?: unknown; reason?: unknown } | null | undefined;
+    if (result?.outcome === 'COMPLETED') {
+      return 'Discovery check completed. The state below reflects current identity evidence.';
+    }
+    if (result?.outcome === 'SKIPPED') {
+      const reason = typeof result.reason === 'string' && result.reason.trim() ? result.reason : 'another operation is active';
+      return "Check deferred: " + reason + ". Retry when it finishes.";
+    }
+    return 'Discovery check failed. Existing collision evidence is retained; retry when discovery is available.';
   });
   const copy=(value:string,label:string)=>run(async()=>{await navigator.clipboard.writeText(value);return `${label} copied.`;});
   return <ModalViewport className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-3 sm:p-6">

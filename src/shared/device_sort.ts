@@ -20,12 +20,15 @@ function value(device: Device, column: DeviceSortColumn): string | number | null
 const compare = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
 export function sortDevices(devices: Device[], sort: DeviceSort | null): Device[] {
   if (!sort) return devices;
-  return [...devices].sort((a, b) => {
-    const left = value(a, sort.column), right = value(b, sort.column);
-    // Unknown values remain last in both directions; equal values use stable identity.
-    if (left === null && right !== null) return 1;
-    if (right === null && left !== null) return -1;
-    const order = left === null || right === null ? 0 : compare(left, right);
-    return order * (sort.direction === 'asc' ? 1 : -1) || compare(a.id, b.id);
-  });
+  return devices
+    .map(device => ({ device, key: value(device, sort.column) }))
+    .sort((a, b) => {
+      const left = a.key, right = b.key;
+      // Unknown values remain last in both directions; equal values use stable identity.
+      if (left === null && right !== null) return 1;
+      if (right === null && left !== null) return -1;
+      const order = left === null || right === null ? 0 : compare(left, right);
+      return order * (sort.direction === 'asc' ? 1 : -1) || compare(a.device.id, b.device.id);
+    })
+    .map(entry => entry.device);
 }
