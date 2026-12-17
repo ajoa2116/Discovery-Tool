@@ -37,7 +37,7 @@ export function Tasks({onResult,navigation,onSnapshot,onOpen,onDiagnostic}:{onRe
     try{const {response,body}=await requestJson(`http://localhost:3001/api/tasks/${encodeURIComponent(task.id)}/cancel`,{method:'POST',signal:controller.signal},fetch,5000);
       if(controller.signal.aborted)return;
       const value=body as TaskSnapshot&{accepted?:boolean};
-      if(Array.isArray(value.tasks))setSnapshot(old=>({...old,...value}));
+      if(Array.isArray(value.tasks)&&Number.isInteger(value.active)&&Number.isInteger(value.attention))setSnapshot(old=>({...old,...value}));
       setMessage(response.ok&&value.accepted?'Cancellation requested. Active work may need to finish safely.':'Cancellation was not accepted. The task may have changed phase.');
     }catch{if(!controller.signal.aborted)setMessage('Cancellation outcome is unavailable. Task status will reconcile when the connection returns.');}
     finally{if(!controller.signal.aborted)setPending('');revision.current++;}
