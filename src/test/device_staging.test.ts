@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { Device } from '../types/index.ts';
-import { dismissStagingNotice, emptyDeviceStaging, removeStagedDevice, resolveStagedDevice, stageNotifiedDevice, stagingReference, type StagingNotice } from '../ui/device_staging.ts';
+import { describeStagedDevice, dismissStagingNotice, emptyDeviceStaging, removeStagedDevice, resolveStagedDevice, stageNotifiedDevice, stagingReference, type StagingNotice } from '../ui/device_staging.ts';
 
 const owner = 3;
 const generation = 'workspace-generation';
@@ -130,10 +130,44 @@ check('Individual removal affects staging only, and stale owner cannot remove', 
   const peer = camera('camera-b', '02:00:00:00:00:22');
   const notice = noticeFor(peer);
   const two = stageNotifiedDevice({ ...staged, notice }, notice, owner, generation, [device, peer]);
-  assert.equal(removeStagedDevice(two, owner + 1, peer.id), two);
+  assert.equal(removeStagedDevice(two, owner + 1, two.entries[1]), two);
   const currentInventory = [device, peer];
-  assert.deepEqual(removeStagedDevice(two, owner, device.id).entries.map(entry => entry.id), [peer.id]);
+  assert.deepEqual(removeStagedDevice(two, owner, two.entries[0]).entries.map(entry => entry.id), [peer.id]);
   assert.deepEqual(currentInventory, [device, peer]);
+});
+check('An old removal action cannot remove a newly staged entry that reused its row ID', () => {
+  const oldEntry = staged.entries[0];
+  const cleared = removeStagedDevice(staged, owner, oldEntry);
+  const restaged = stageNotifiedDevice({ ...cleared, notice: first }, first, owner, generation, [device]);
+  assert.equal(restaged.entries.length, 1);
+  assert.equal(restaged.entries[0].id, oldEntry.id);
+  assert.equal(removeStagedDevice(restaged, owner, oldEntry), restaged);
+  assert.equal(removeStagedDevice(restaged, owner, restaged.entries[0]).entries.length, 0);
+});
+check('Same-name devices at a shared IP have distinct staging descriptions', () => {
+  const peer = camera('camera-b', '02:00:00:00:00:22');
+  const peerReference = stagingReference(peer);
+  assert.ok(peerReference);
+  const a = describeStagedDevice([device, peer], staged.entries[0]);
+  const b = describeStagedDevice([device, peer], peerReference);
+  assert.equal(a.name, b.name);
+  assert.equal(a.ipAddress, b.ipAddress);
+  assert.equal(a.identity, 'MAC 02:00:00:00:00:11');
+  assert.equal(b.identity, 'MAC 02:00:00:00:00:22');
+});
+check('An unavailable row shows its retained identity with no IP from a same-address peer', () => {
+  const peer = camera('camera-b', '02:00:00:00:00:22');
+  const row = describeStagedDevice([peer], staged.entries[0]);
+  assert.equal(row.identity, 'MAC 02:00:00:00:00:11');
+  assert.equal(row.ipAddress, undefined);
+});
+check('Staging descriptions can use an established UUID or serial when MAC is unavailable', () => {
+  const uuidOnly = { ...camera('uuid-only', null), anchor: { vendor: 'Fixture', macAddress: null, onvifEndpointUuid: 'CASE-UUID' } };
+  const serialOnly = { ...camera('serial-only', null), anchor: { vendor: 'Fixture', macAddress: null, serialNumber: 'S123' } };
+  const uuidReference = stagingReference(uuidOnly), serialReference = stagingReference(serialOnly);
+  assert.ok(uuidReference && serialReference);
+  assert.equal(describeStagedDevice([uuidOnly], uuidReference).identity, 'ONVIF UUID case-uuid');
+  assert.equal(describeStagedDevice([], serialReference).identity, 'Serial S123');
 });
 check('Staging leaves discovery data, IP, status, configuration and technician data alone', () => {
   const row = structuredClone(device);

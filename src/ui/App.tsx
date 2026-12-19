@@ -17,7 +17,7 @@ import { ForegroundSnapshot, foregroundFailed, foregroundActive, isForegroundSna
 import { connectProgress, ProgressConnectionState } from './progress_connection.ts';
 import { requestJson } from './bounded_request.ts';
 import { discoveryNotification } from '../shared/discovery_evidence.ts';
-import { dismissStagingNotice, emptyDeviceStaging, removeStagedDevice, resolveStagedDevice, stageNotifiedDevice, stagingReference, type StagingNotice } from './device_staging.ts';
+import { describeStagedDevice, dismissStagingNotice, emptyDeviceStaging, removeStagedDevice, stageNotifiedDevice, stagingReference, type StagingNotice } from './device_staging.ts';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   SiteProject,
@@ -941,16 +941,23 @@ export default function App() {
         )}
         {newDeviceDetected && deviceStaging.error && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{deviceStaging.error}</p>}
         <section aria-label="Staging" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900">
-          <h2 className="font-semibold">Staging</h2>
-          {stagedEntries.length === 0 ? <p className="text-slate-500 dark:text-slate-400">No devices staged in this workspace.</p> :
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <h2 className="font-semibold">Staging</h2>
+            <span className="text-xs text-slate-500 dark:text-slate-400">Session only</span>
+          </div>
+          {stagedEntries.length === 0 ? <p className="text-slate-500 dark:text-slate-400">No devices staged. Use Add to Staging on a new-device notification.</p> :
             <ul className="max-h-40 divide-y divide-slate-200 overflow-y-auto dark:divide-slate-700">
               {stagedEntries.map(entry => {
-                const device = resolveStagedDevice(project?.devices ?? [], entry);
-                const label = device ? device.technician?.name?.trim() || device.anchor.model || device.anchor.vendor : entry.anchor.macAddress || entry.id;
+                const { name, identity, ipAddress } = describeStagedDevice(project?.devices ?? [], entry);
                 return <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
-                  <span className="min-w-0 break-words">{label} <span className="text-xs text-slate-500 dark:text-slate-400">{device?.network.ipAddress ?? 'Unavailable in current inventory'}</span></span>
-                  <button type="button" className="ui-header-button" aria-label={`Remove ${label} from Staging`}
-                    onClick={() => setDeviceStaging(current => removeStagedDevice(current, stagingOwner, entry.id))}>Remove</button>
+                  <div className="min-w-0 flex-1 break-words">
+                    <span className="font-medium">{name}</span>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono">{identity}</span>{' · '}{ipAddress ? `IP ${ipAddress}` : 'Unavailable in current inventory'}
+                    </p>
+                  </div>
+                  <button type="button" className="ui-header-button shrink-0" aria-label={`Remove ${name}, ${identity}, from Staging`}
+                    onClick={() => setDeviceStaging(current => removeStagedDevice(current, stagingOwner, entry))}>Remove</button>
                 </li>;
               })}
             </ul>}

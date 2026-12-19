@@ -27,6 +27,17 @@ export function resolveStagedDevice(devices: readonly Device[], reference: Stagi
   return ambiguous ? undefined : device;
 }
 
+/** Inventory details for the identity-bound staging row. Missing rows retain their established identifier. */
+export function describeStagedDevice(devices: readonly Device[], reference: StagingReference) {
+  const device = resolveStagedDevice(devices, reference);
+  const anchor = device ? mergeAnchors(reference.anchor, device.anchor) : reference.anchor;
+  const name = device?.technician?.name?.trim() || anchor.model?.trim() || anchor.vendor.trim() || 'Staged device';
+  const identity = anchor.macAddress ? `MAC ${anchor.macAddress}`
+    : anchor.onvifEndpointUuid ? `ONVIF UUID ${anchor.onvifEndpointUuid}`
+    : anchor.serialNumber ? `Serial ${anchor.serialNumber}` : `Inventory ID ${reference.id}`;
+  return { name, identity, ipAddress: device?.network.ipAddress };
+}
+
 export interface StagingNotice {
   ip: string;
   vendor: string;
@@ -83,6 +94,7 @@ export function stageNotifiedDevice(
   return { ...dismissStagingNotice(state, notice), entries };
 }
 
-export function removeStagedDevice(state: DeviceStagingState, owner: number, id: string): DeviceStagingState {
-  return state.owner === owner ? { ...state, entries: state.entries.filter(entry => entry.id !== id) } : state;
+export function removeStagedDevice(state: DeviceStagingState, owner: number, reference: StagingReference): DeviceStagingState {
+  if (state.owner !== owner || !state.entries.includes(reference)) return state;
+  return { ...state, entries: state.entries.filter(entry => entry !== reference) };
 }
