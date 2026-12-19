@@ -231,6 +231,7 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
     if (event.type === 'DEVICE_DISCOVERED' && event.data?.device) {
       projectDb.restoreDiscoveredDevice(event.data.device);
       event.data.project = projectDb.getProject();
+      event.data.workspaceGeneration = projectDb.getMetadataWriteContext().generation;
       if (event.context?.origin === 'MONITORING' && event.data.isNew === true) monitoringAudit('NEW_DEVICE', `Incremental discovery found new stable device ${event.data.device.id}.`);
     }
     broadcast(event);
@@ -407,7 +408,14 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
       if (signal.aborted) return;
       advancedTaskSessionId=context.sessionId;
       await advancedScanService.execute(plan, {
-        onDevice: (device,isNew) => { if(!live() || signal.aborted)return;projectDb.restoreDiscoveredDevice(device); broadcast({type:'DEVICE_DISCOVERED',context,data:{device,isNew,project:projectDb.getProject(),scanMode:'ADVANCED'}}); },
+        onDevice: (device,isNew) => {
+          if (!live() || signal.aborted) return;
+          projectDb.restoreDiscoveredDevice(device);
+          broadcast({type:'DEVICE_DISCOVERED',context,data:{
+            device,isNew,project:projectDb.getProject(),scanMode:'ADVANCED',
+            workspaceGeneration:projectDb.getMetadataWriteContext().generation,
+          }});
+        },
         onComplete: () => {},
       }, signal);
     },

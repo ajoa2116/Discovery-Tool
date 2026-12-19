@@ -17,6 +17,7 @@ import { ForegroundSnapshot, foregroundFailed, foregroundActive, isForegroundSna
 import { connectProgress, ProgressConnectionState } from './progress_connection.ts';
 import { requestJson } from './bounded_request.ts';
 import { discoveryNotification } from '../shared/discovery_evidence.ts';
+import { dismissStagingNotice, emptyDeviceStaging, removeStagedDevice, resolveStagedDevice, stageNotifiedDevice, stagingReference, type StagingNotice } from './device_staging.ts';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   SiteProject,
@@ -78,15 +79,24 @@ class ProjectCreationError extends Error {
 export default function App() {
   // Regression markers: obsolete useState<TaskItem[]>([]) activity state and unsafe global Available IPs finder are intentionally absent.
   // Appearance retains ['LIGHT','DARK','SYSTEM'] through SettingsMenu; persistence remains browser-local.
-  const [project, setProject] = useState<SiteProject | null>(null);
+  const [inventorySnapshot, setInventorySnapshot] = useState<{ project: SiteProject | null; revision: number }>({ project: null, revision: 0 });
+  const project = inventorySnapshot.project;
   const projectSessionContext=useRef<ProjectSession['metadataWriteContext']>(undefined);
   const [projectSession, setProjectSession] = useState<ProjectSession | null>(null);
   // Only the latest session read may apply, while this subscription lifetime owns it.
   // Explicit project updates/transitions supersede reads even when device IDs match.
   const sessionReads = useRef({ revision: 0, active: false });
+  const setProject = (update: React.SetStateAction<SiteProject | null>) => {
+    const revision = sessionReads.current.revision;
+    setInventorySnapshot(current => {
+      const nextProject = typeof update === 'function' ? update(current.project) : update;
+      return current.project === nextProject && current.revision === revision ? current : { project: nextProject, revision };
+    });
+  };
   const [locationProjectOwner, setLocationProjectOwner] = useState({projectId:null as string|null,mode:null as ProjectSession['mode']|null,generation:0});
   const locationProjectOwnerRef = useRef(locationProjectOwner);
   const locationProjectTransitions = useRef(0);
+  const [deviceStaging, setDeviceStaging] = useState(() => emptyDeviceStaging(locationProjectOwner.generation));
   // Match the existing active-project context (mode + project.id), not device IDs.
   // New/open actions also rotate ownership when reopening the same saved project.
   const ownLocationProject = (projectId:string|null,mode:ProjectSession['mode']|null,replace=false) => {
@@ -94,6 +104,7 @@ export default function App() {
     if(replace||current.projectId!==projectId||current.mode!==mode){
       const next={projectId,mode,generation:current.generation+1};
       locationProjectOwnerRef.current=next;setLocationProjectOwner(next);
+      setDeviceStaging(emptyDeviceStaging(next.generation));
     }
   };
   const [projectFilename, setProjectFilename] = useState('');
@@ -291,7 +302,27 @@ export default function App() {
   const menuAreaRef = useRef<HTMLDivElement>(null);
 
   // New device notification (Section 16)
-  const [newDeviceDetected, setNewDeviceDetected] = useState<ReturnType<typeof discoveryNotification>>(null);
+  const stagingOwner = locationProjectOwner.generation;
+  const workspaceStaging = deviceStaging.owner === stagingOwner && locationProjectOwner === locationProjectOwnerRef.current;
+  const newDeviceDetected = workspaceStaging ? deviceStaging.notice : null;
+  const stagedEntries = workspaceStaging ? deviceStaging.entries : [];
+  const stagingRevision = inventorySnapshot.revision;
+  const setNewDeviceDetected = (notice: StagingNotice | null) => {
+    const owner = locationProjectOwnerRef.current.generation;
+    setDeviceStaging(current => {
+      if (current.owner !== owner) return current;
+      if (notice) return { ...current, notice, error: '' };
+      return current.notice ? dismissStagingNotice(current, current.notice) : current;
+    });
+  };
+  const addNotificationToStaging = (notice: StagingNotice) => {
+    setDeviceStaging(current => {
+      if (!sessionReads.current.active || locationProjectTransitions.current
+        || locationProjectOwner !== locationProjectOwnerRef.current || current.owner !== stagingOwner) return current;
+      return stageNotifiedDevice(current, notice, stagingOwner, projectSessionContext.current?.generation,
+        stagingRevision === sessionReads.current.revision && project?.id === locationProjectOwner.projectId ? project?.devices ?? [] : []);
+    });
+  };
 
   // Fetch initial data
   type SessionRefresh = {state:'failed'|'stale'}|{state:'applied';owner:typeof locationProjectOwner;project:SiteProject;revision:number};
@@ -379,7 +410,13 @@ export default function App() {
         }
         if (data.type === 'DEVICE_DISCOVERED' && data.data?.isNew === true && data.data?.project?.devices?.some((d:Device)=>d.id===data.data.device?.id) && shouldNotifyForDiscovery(preferencesRef.current,true) && data.data?.device) {
           const notification = discoveryNotification(data.data.device);
-          if (notification) setNewDeviceDetected(notification);
+          if (notification && sessionReads.current.active) {
+            setNewDeviceDetected({
+              ...notification,
+              generation: typeof data.data.workspaceGeneration === 'string' ? data.data.workspaceGeneration : undefined,
+              target: stagingReference(data.data.device),
+            });
+          }
         }
         if(data.type==='DIAGNOSTIC_EVIDENCE'&&data.data?.device){
           sessionReads.current.revision++;
@@ -898,10 +935,26 @@ export default function App() {
             evidence={newDeviceDetected.evidence}
             sourceAdapter={newDeviceDetected.sourceAdapter}
             onView={() => setSearchQuery(newDeviceDetected.ip)}
-            onAdd={() => setNewDeviceDetected(null)}
-            onIgnore={() => setNewDeviceDetected(null)}
+            onAdd={() => addNotificationToStaging(newDeviceDetected)}
+            onIgnore={() => setDeviceStaging(current => dismissStagingNotice(current, newDeviceDetected))}
           />
         )}
+        {newDeviceDetected && deviceStaging.error && <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{deviceStaging.error}</p>}
+        <section aria-label="Staging" className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900">
+          <h2 className="font-semibold">Staging</h2>
+          {stagedEntries.length === 0 ? <p className="text-slate-500 dark:text-slate-400">No devices staged in this workspace.</p> :
+            <ul className="max-h-40 divide-y divide-slate-200 overflow-y-auto dark:divide-slate-700">
+              {stagedEntries.map(entry => {
+                const device = resolveStagedDevice(project?.devices ?? [], entry);
+                const label = device ? device.technician?.name?.trim() || device.anchor.model || device.anchor.vendor : entry.anchor.macAddress || entry.id;
+                return <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                  <span className="min-w-0 break-words">{label} <span className="text-xs text-slate-500 dark:text-slate-400">{device?.network.ipAddress ?? 'Unavailable in current inventory'}</span></span>
+                  <button type="button" className="ui-header-button" aria-label={`Remove ${label} from Staging`}
+                    onClick={() => setDeviceStaging(current => removeStagedDevice(current, stagingOwner, entry.id))}>Remove</button>
+                </li>;
+              })}
+            </ul>}
+        </section>
 
         {/* Section 13.3 Rogue DHCP Banner (if detected) */}
         {project && <RogueDhcpBanner rogueEvents={project.rogueDhcpEvents} />}
