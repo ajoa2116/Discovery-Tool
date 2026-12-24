@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { classifyInventoryRequest, projectInventory } from '../server/production_startup.ts';
-import { decodeInventorySnapshot, INVENTORY_DOCUMENT_ORIGIN, MAX_INVENTORY_ROWS } from '../shared/production_inventory.ts';
+import { decodeInventoryControl, decodeInventoryFrame, decodeInventorySnapshot, INVENTORY_DOCUMENT_ORIGIN, MAX_INVENTORY_FRAME_BYTES, MAX_INVENTORY_ROWS } from '../shared/production_inventory.ts';
 import type { Device } from '../types/index.ts';
 import { connectProductionInventory, type InventoryPort } from '../ui/production_inventory_transport.ts';
 
@@ -67,11 +67,13 @@ check('DTO rejects foreign fields, invalid generation, bad rows and revisions', 
 function fakePort() {
   const sent: Parameters<InventoryPort['post']>[0][] = [];
   let listener: ((message: unknown) => void) | undefined;
+  const owner = new AbortController();
   const port: InventoryPort = {
+    ended: owner.signal,
     post: message => { sent.push(message); },
     listen: callback => { listener = callback; return () => { listener = undefined; }; },
   };
-  return { port, sent, listener: () => listener };
+  return { port, owner, sent, listener: () => listener };
 }
 function frame(request: Parameters<InventoryPort['post']>[0], snapshot: unknown, type = 'inventory.snapshot') {
   return { ...request, type, snapshot };
@@ -121,11 +123,174 @@ check('Terminal and malformed owned messages close, discard late output and neve
 });
 check('A failing port and invalid generation create no durable subscription', () => {
   let terminal = 0, detached = 0;
-  const port: InventoryPort = { post() { throw Error('lost'); }, listen() { return () => { detached++; }; } };
+  const port: InventoryPort = { ended: new AbortController().signal, post() { throw Error('lost'); }, listen() { return () => { detached++; }; } };
   connectProductionInventory(port, 'generation-a', () => assert.fail(), () => terminal++)();
   connectProductionInventory(port, '', () => assert.fail(), () => terminal++)();
   assert.equal(terminal, 2);
   assert.equal(detached, 1);
+});
+
+
+check('Wire controls require an exact typed address and carry no authority or credentials', () => {
+  const binding = { version: 1, generation: 'generation-a', subscription: 1 };
+  const request = { ...binding, type: 'inventory.subscribe' };
+  assert.deepEqual(decodeInventoryControl(request), request);
+  assert.deepEqual(decodeInventoryControl({ ...request, type: 'inventory.unsubscribe' }),
+    { ...request, type: 'inventory.unsubscribe' });
+  for (const message of [
+    { ...request, token: 'not allowed' }, { ...request, version: 2 }, { ...request, generation: 'foreign space' },
+    { ...request, subscription: 0 }, { ...request, subscription: Number.MAX_SAFE_INTEGER + 1 },
+    { ...request, subscription: '1' }, { ...request, type: 'inventory.snapshot' },
+  ]) assert.equal(decodeInventoryControl(message), null);
+});
+
+check('Native frames require matching snapshot generation and an empty terminal payload', () => {
+  const binding = { version: 1, generation: 'generation-a', subscription: 1 };
+  const data = { ...binding, type: 'inventory.snapshot', snapshot: inventory };
+  const terminal = { ...binding, type: 'inventory.closed', snapshot: null };
+  assert.deepEqual(decodeInventoryFrame(data), data);
+  assert.deepEqual(decodeInventoryFrame(terminal), terminal);
+  assert.equal(decodeInventoryFrame({ ...data, snapshot: { ...inventory, generation: 'other' } }), null);
+  assert.equal(decodeInventoryFrame({ ...terminal, snapshot: inventory }), null);
+  assert.equal(decodeInventoryFrame({ ...data, bearer: 'not allowed' }), null);
+});
+
+check('An already ended host port cannot attach a listener or send a subscription', () => {
+  const owner = new AbortController();
+  owner.abort();
+  let closed = 0, attached = 0, sent = 0, received = 0;
+  const port: InventoryPort = {
+    ended: owner.signal, listen: () => { attached++; return () => {}; }, post: () => sent++,
+  };
+  connectProductionInventory(port, 'generation-a', () => received++, () => closed++)();
+  assert.deepEqual({ closed, attached, sent, received }, { closed: 1, attached: 0, sent: 0, received: 0 });
+});
+
+check('Host loss retires an active subscription and discards replay without posting to the ended port', () => {
+  const fake = fakePort();
+  let closed = 0;
+  let received = 0;
+  const stop = connectProductionInventory(fake.port, 'generation-a', () => received++, () => closed++);
+  const subscription = fake.sent[0];
+  const deliver = fake.listener()!;
+  deliver(frame(subscription, inventory));
+  fake.owner.abort();
+  deliver(frame(subscription, { ...inventory, revision: 3 }));
+  stop();
+  assert.equal(received, 1);
+  assert.equal(closed, 1);
+  assert.equal(fake.listener(), undefined);
+  assert.deepEqual(fake.sent.map(message => message.type), ['inventory.subscribe']);
+});
+
+check('Synchronous host loss during listener registration detaches the returned listener', () => {
+  const owner = new AbortController();
+  let closed = 0;
+  let detached = 0, sent = 0, received = 0;
+  const port: InventoryPort = {
+    ended: owner.signal, listen: () => { owner.abort(); return () => detached++; }, post: () => sent++,
+  };
+  connectProductionInventory(port, 'generation-a', () => received++, () => closed++)();
+  assert.deepEqual({ detached, closed, sent, received }, { detached: 1, closed: 1, sent: 0, received: 0 });
+});
+
+
+
+check('A snapshot near the size cap is rejected if its complete frame exceeds it', () => {
+  const rows = Array.from({ length: MAX_INVENTORY_ROWS }, (_, i) => ({
+    id: String(i).padEnd(128, '界'), ipAddress: null, macAddress: null,
+    manufacturer: '界'.repeat(128), model: '界'.repeat(128) as string | null,
+  }));
+  const snapshot = { ...inventory, rows };
+  const bytes = () => new TextEncoder().encode(JSON.stringify(snapshot)).length;
+  for (const row of rows) {
+    const excess = bytes() - (MAX_INVENTORY_FRAME_BYTES - 8);
+    if (excess <= 0) break;
+    row.model = row.model!.slice(0, Math.max(0, row.model!.length - Math.ceil(excess / 3))) || null;
+  }
+  const frame = { version: 1, generation: snapshot.generation, subscription: 1, type: 'inventory.snapshot', snapshot };
+  assert.ok(decodeInventorySnapshot(snapshot));
+  assert.ok(new TextEncoder().encode(JSON.stringify(frame)).length > MAX_INVENTORY_FRAME_BYTES);
+  assert.equal(decodeInventoryFrame(frame), null);
+});
+
+check('A frame cannot deliver after synchronous loss during decoding', () => {
+  const fake = fakePort();
+  let closed = 0, received = 0;
+  connectProductionInventory(fake.port, 'generation-a', () => received++, () => closed++);
+  const message = frame(fake.sent[0], inventory);
+  Object.defineProperty(message, 'snapshot', { get() { fake.owner.abort(); return inventory; } });
+  fake.listener()!(message);
+  assert.equal(received, 0);
+  assert.equal(closed, 1);
+});
+
+check('A decoded frame cannot change the binding after the preliminary header check', () => {
+  const fake = fakePort();
+  let closed = 0, received = 0, reads = 0;
+  connectProductionInventory(fake.port, 'generation-a', () => received++, () => closed++);
+  const message = frame(fake.sent[0], { ...inventory, generation: 'foreign' });
+  Object.defineProperty(message, 'generation', { get() { return reads++ ? 'foreign' : 'generation-a'; } });
+  fake.listener()!(message);
+  assert.equal(received, 0);
+  assert.equal(closed, 1);
+});
+
+check('A synchronous terminal reply retires only after the subscribe call returns', () => {
+  const fake = fakePort();
+  const post = fake.port.post;
+  const order: string[] = [];
+  fake.port.post = message => {
+    post(message);
+    if (message.type === 'inventory.subscribe') {
+      order.push('subscribe entered');
+      fake.listener()!(frame(message, null, 'inventory.closed'));
+      order.push('subscribe returned');
+    } else {
+      order.push('unsubscribe');
+    }
+  };
+  let closed = 0;
+  connectProductionInventory(fake.port, 'generation-a', () => {}, () => closed++)();
+  assert.deepEqual(order, ['subscribe entered', 'subscribe returned', 'unsubscribe']);
+  assert.equal(closed, 1);
+});
+
+check('Loss during subscribe retires once without sending a message to the ended port', () => {
+  const fake = fakePort();
+  const post = fake.port.post;
+  fake.port.post = message => { post(message); fake.owner.abort(); };
+  let closed = 0;
+  connectProductionInventory(fake.port, 'generation-a', () => {}, () => closed++)();
+  assert.equal(closed, 1);
+  assert.deepEqual(fake.sent.map(message => message.type), ['inventory.subscribe']);
+});
+
+
+
+check('Wire records reject hidden extra keys and only decode discriminators and revisions once', () => {
+  const binding = { version: 1, generation: 'generation-a', subscription: 1 };
+  const control = { ...binding, type: 'inventory.subscribe' };
+  const misleading = { ...control, unexpected: true };
+  Object.defineProperty(misleading, 'subscription', { enumerable: false });
+  assert.equal(decodeInventoryControl(misleading), null);
+
+  let controlReads = 0;
+  Object.defineProperty(control, 'type', { get: () => controlReads++ ? 'invalid' : 'inventory.subscribe' });
+  assert.equal(decodeInventoryControl(control)?.type, 'inventory.subscribe');
+  assert.equal(controlReads, 1);
+
+  let frameReads = 0, revisionReads = 0;
+  const snapshot = { ...inventory, rows: [...inventory.rows] };
+  snapshot.rows[Symbol.iterator] = () => assert.fail('unexpected iterator');
+  Object.defineProperty(snapshot, 'revision', { get: () => revisionReads++ ? NaN : inventory.revision });
+  const message = { ...binding, type: 'inventory.snapshot', snapshot };
+  Object.defineProperty(message, 'type', { get: () => frameReads++ ? 'invalid' : 'inventory.snapshot' });
+  const decoded = decodeInventoryFrame(message);
+  assert.equal(decoded?.type, 'inventory.snapshot');
+  assert.equal(decoded?.snapshot?.revision, inventory.revision);
+  assert.equal(frameReads, 1);
+  assert.equal(revisionReads, 1);
 });
 
 console.log(JSON.stringify({ cases }));
