@@ -11,4 +11,93 @@ function buildIdentity(root=path.resolve(__dirname,'..')) {
   return {version,commit,dirty,sourceDigest:hash.digest('hex')};
 }
 module.exports={buildIdentity};
-if(require.main===module){const root=path.resolve(__dirname,'..');fs.mkdirSync(path.join(root,'dist'),{recursive:true});fs.writeFileSync(path.join(root,'dist','build-info.json'),JSON.stringify(buildIdentity(root),null,2)+'\n');console.log('Deterministic build identity written to dist/build-info.json');}
+
+
+function decodeAssetAttribute(value) {
+  const named = { amp: '&', apos: "'", gt: '>', lt: '<', quot: '"' };
+  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|apos|gt|lt|quot);/gi, (_, entity) => {
+    if (entity[0] !== '#') return named[entity.toLowerCase()];
+    const hex = entity[1].toLowerCase() === 'x';
+    const code = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+      ? String.fromCodePoint(code) : '\ufffd';
+  });
+}
+
+function srcsetReferences(input) {
+  const urls = [];
+  while (input) {
+    input = input.replace(/^[\s,]+/, '');
+    const url = /^\S+/.exec(input)?.[0];
+    if (!url) break;
+    input = input.slice(url.length);
+    urls.push(url.replace(/,+$/, ''));
+    if (!url.endsWith(',')) input = input.replace(/^[^,]*(?:,|$)/, '');
+  }
+  return urls;
+}
+
+function isEmittedFile(dist, asset, stat = fs.lstatSync) {
+  let current = dist;
+  const segments = asset.split('/');
+  for (const [index, segment] of segments.entries()) {
+    current = path.join(current, segment);
+    const entry = stat(current, { throwIfNoEntry: false });
+    if (!entry || (index === segments.length - 1 ? !entry.isFile() : !entry.isDirectory())) return false;
+  }
+  return true;
+}
+
+
+// Check the static resource attributes emitted in dist/index.html.
+function missingHtmlAssets(html, isFile) {
+  const origin = 'https://build.invalid';
+  const missing = new Set();
+  const linkTypes = new Set(['stylesheet', 'icon', 'apple-touch-icon', 'mask-icon', 'preload', 'modulepreload', 'prefetch', 'manifest']);
+  const sourceTags = new Set(['script', 'img', 'source', 'audio', 'video', 'track', 'embed', 'input']);
+  const tags = /<!--[\s\S]*?-->|<(script|style|textarea|title)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>[\s\S]*?<\/\1\s*>|<([a-z][\w:-]*)\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
+  for (const [, rawTag, rawAttributes, tag, attributes] of html.matchAll(tags)) {
+    if (!rawTag && !tag) continue;
+    const name = (rawTag ?? tag).toLowerCase();
+    const attrs = new Map();
+    for (const [, key, doubleQuoted, singleQuoted, bare] of (rawAttributes ?? attributes).matchAll(/\s+([^\s=/<>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g)) {
+      const normalized = key.toLowerCase();
+      if (!attrs.has(normalized)) attrs.set(normalized, decodeAssetAttribute(doubleQuoted ?? singleQuoted ?? bare ?? ''));
+    }
+    const values = [];
+    if (sourceTags.has(name)) values.push(attrs.get('src'));
+    if (name === 'img' || name === 'source') values.push(...srcsetReferences(attrs.get('srcset')));
+    if (name === 'video') values.push(attrs.get('poster'));
+    if (name === 'object') values.push(attrs.get('data'));
+    if (name === 'link' && (attrs.get('rel') ?? '').toLowerCase().split(/\s+/).some(rel => linkTypes.has(rel))) {
+      values.push(attrs.get('href'));
+      if ((attrs.get('as') ?? '').toLowerCase() === 'image') values.push(...srcsetReferences(attrs.get('imagesrcset')));
+    }
+    for (const value of values) {
+      const ref = value?.trim();
+      if (!ref || /^(?:#|\/\/|[a-z][a-z\d+.-]*:)/i.test(ref)) continue;
+      let asset;
+      try {
+        const url = new URL(ref, origin);
+        if (url.origin === origin) asset = decodeURIComponent(url.pathname).slice(1);
+      } catch {
+        // An invalid local reference cannot identify an emitted file.
+      }
+      if (!asset || asset.split('/').some(part => !part || part === '.' || part === '..') ||
+          /[\\:\0]/.test(asset) || !isFile(asset)) missing.add(ref);
+    }
+  }
+  return [...missing];
+}
+
+if (require.main === module) {
+  const root = path.resolve(__dirname, '..');
+  const dist = path.join(root, 'dist');
+  if (!fs.lstatSync(dist).isDirectory()) throw new Error('Expected an emitted dist directory');
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+  const missing = missingHtmlAssets(html, asset => isEmittedFile(dist, asset));
+  if (missing.length) throw new Error('Missing local assets referenced by dist/index.html: ' + missing.join(', '));
+
+  fs.writeFileSync(path.join(dist, 'build-info.json'), JSON.stringify(buildIdentity(root), null, 2) + '\n');
+  console.log('Deterministic build identity written to dist/build-info.json');
+}
