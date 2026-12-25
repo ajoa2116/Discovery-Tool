@@ -40,6 +40,12 @@ internal static class Program
             if (args.SequenceEqual(new[] { "--http-fixture-deadline-self-test" })) return HttpFixtureDeadlineTests.Run();
             if (args.SequenceEqual(new[] { "--document-self-test" })) return DocumentTests.Run();
             if (args.SequenceEqual(new[] { "--session-self-test" })) return SessionTests.Run();
+            if (args.SequenceEqual(new[] { "--inventory-renderer-subscription-self-test" }))
+            {
+                InventoryRendererSubscriptionTests.Run();
+                Console.WriteLine("{\"v\":1,\"type\":\"INVENTORY_RENDERER_SUBSCRIPTION_SELF_TEST_OK\"}");
+                return 0;
+            }
             if (args.SequenceEqual(new[] { "--bootstrap-self-test" })) return BootstrapTests.Run();
             if (args.SequenceEqual(new[] { "--self-test" }))
             {
