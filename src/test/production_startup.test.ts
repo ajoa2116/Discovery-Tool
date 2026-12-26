@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { classifyInventoryRequest, projectInventory } from '../server/production_startup.ts';
 import { decodeInventoryControl, decodeInventoryFrame, decodeInventorySnapshot, INVENTORY_DOCUMENT_ORIGIN, MAX_INVENTORY_FRAME_BYTES, MAX_INVENTORY_ROWS } from '../shared/production_inventory.ts';
 import type { Device } from '../types/index.ts';
-import { connectProductionInventory, type InventoryPort } from '../ui/production_inventory_transport.ts';
+import { connectProductionInventory, createInventoryPort, type InventoryPort, type InventoryRendererMessages } from '../ui/production_inventory_transport.ts';
 
 const headers = ['Host', '127.0.0.1:3001', 'Origin', INVENTORY_DOCUMENT_ORIGIN];
 const snapshotRequest = { method: 'GET', httpVersion: '1.1', url: '/api/project/session', rawHeaders: headers };
@@ -291,6 +291,53 @@ check('Wire records reject hidden extra keys and only decode discriminators and 
   assert.equal(decoded?.snapshot?.revision, inventory.revision);
   assert.equal(frameReads, 1);
   assert.equal(revisionReads, 1);
+});
+
+
+check('Explicit renderer channel carries native frames and detaches on host loss', () => {
+  const host = new AbortController();
+  const sent: Parameters<InventoryRendererMessages['postMessage']>[0][] = [];
+  const callbacks = new Set<(event: { readonly data: unknown }) => void>();
+  const channel: InventoryRendererMessages = {
+    postMessage(message) { sent.push(message); },
+    addEventListener(_, callback) { callbacks.add(callback); },
+    removeEventListener(_, callback) { callbacks.delete(callback); },
+  };
+  const port = createInventoryPort(channel, host.signal);
+  let delivered = 0;
+  let closed = 0;
+  const stop = connectProductionInventory(port, 'generation-a', () => delivered++, () => closed++);
+  assert.equal(sent[0].type, 'inventory.subscribe');
+  assert.equal(callbacks.size, 1);
+  const receive = [...callbacks][0];
+  const message = frame(sent[0], inventory);
+  receive({ data: message });
+  assert.equal(delivered, 1);
+  receive({ data: message });
+  assert.equal(delivered, 1);
+  host.abort();
+  receive({ data: frame(sent[0], { ...inventory, revision: inventory.revision + 1 }) });
+  assert.equal(delivered, 1);
+  assert.equal(closed, 1);
+  assert.equal(callbacks.size, 0);
+  assert.equal(sent.length, 1);
+  assert.throws(() => port.post(sent[0]), /unavailable/);
+  stop();
+});
+
+check('Disposing a live renderer subscription sends only its matching unsubscribe', () => {
+  const host = new AbortController();
+  const sent: Parameters<InventoryRendererMessages['postMessage']>[0][] = [];
+  const port = createInventoryPort({
+    postMessage(message) { sent.push(message); },
+    addEventListener() {},
+    removeEventListener() {},
+  }, host.signal);
+  const stop = connectProductionInventory(port, 'generation-a', () => assert.fail(), () => assert.fail());
+  stop();
+  stop();
+  assert.deepEqual(sent, [sent[0], { ...sent[0], type: 'inventory.unsubscribe' }]);
+  assert.equal(sent[0].type, 'inventory.subscribe');
 });
 
 console.log(JSON.stringify({ cases }));

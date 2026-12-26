@@ -70,6 +70,56 @@ internal static class InventoryRendererSubscriptionTests
         shutdown.Retire();
         Require(!shutdown.IsCurrent(live.Ticket));
         Require(!shutdown.TryApply(subscribe.Replace(":1}", ":2}"), out _));
+
+        using var rendererHost = new CancellationTokenSource();
+        using var nativeOwner = new CancellationTokenSource();
+        var transport = new InventoryRendererSubscription("session-a", nativeOwner.Token, rendererHost.Token, end);
+        var outputs = new List<string>();
+        var row = new InventoryRendererSubscription.InventoryRow("camera-1", "192.0.2.1", "02:00:00:00:00:01", "Fixture", null);
+        Require(!transport.TryApply(subscribe.Replace("session-a", "foreign"), out _));
+        Require(!transport.TryApply("{", out _));
+        Require(transport.TryApply(subscribe, out var request));
+        Require(!transport.TryApply(subscribe, out _));
+        Require(!transport.TryPostSnapshot(request.Ticket, 1, [row, row], outputs.Add));
+        Require(!transport.TryPostSnapshot(request.Ticket, 1, [row with { ipAddress = "192.000.2.1" }], outputs.Add));
+        Require(!transport.TryPostSnapshot(request.Ticket, 1, [row with { macAddress = "03:00:00:00:00:01" }], outputs.Add));
+        Require(outputs.Count == 0);
+        Require(transport.TryPostSnapshot(request.Ticket, 1, [row], outputs.Add));
+        using (var frame = System.Text.Json.JsonDocument.Parse(outputs.Single()))
+        {
+            var root = frame.RootElement;
+            var snapshot = root.GetProperty("snapshot");
+            var payload = snapshot.GetProperty("rows")[0];
+            Require(root.GetProperty("version").GetInt32() == 1 &&
+                root.GetProperty("type").GetString() == "inventory.snapshot" &&
+                root.GetProperty("generation").GetString() == "session-a" &&
+                root.GetProperty("subscription").GetInt64() == 1);
+            Require(snapshot.GetProperty("version").GetInt32() == 1 &&
+                snapshot.GetProperty("generation").GetString() == "session-a" &&
+                snapshot.GetProperty("revision").GetInt64() == 1);
+            Require(payload.EnumerateObject().Select(field => field.Name)
+                .SequenceEqual(new[] { "id", "ipAddress", "macAddress", "manufacturer", "model" }));
+        }
+        Require(!transport.TryPostSnapshot(request.Ticket, 1, [row], outputs.Add));
+        Require(transport.TryApply(unsubscribe, out _));
+        Require(transport.TryApply(subscribe.Replace(":1}", ":2}"), out var replacement));
+        Require(!transport.TryPostSnapshot(request.Ticket, 2, [row], outputs.Add));
+        rendererHost.Cancel();
+        Require(!transport.TryPostSnapshot(replacement.Ticket, 2, [row], outputs.Add));
+
+        using var liveRenderer = new CancellationTokenSource();
+        var ownerLoss = new InventoryRendererSubscription("session-a", nativeOwner.Token, liveRenderer.Token, end);
+        Require(ownerLoss.TryApply(subscribe, out var ownerRequest));
+        nativeOwner.Cancel();
+        Require(!ownerLoss.TryPostSnapshot(ownerRequest.Ticket, 1, [row], outputs.Add));
+
+        using var nextOwner = new CancellationTokenSource();
+        var shutdownTransport = new InventoryRendererSubscription("session-a", nextOwner.Token, liveRenderer.Token, end);
+        Require(shutdownTransport.TryApply(subscribe, out var shutdownRequest));
+        shutdownTransport.Retire();
+        Require(!shutdownTransport.TryPostSnapshot(shutdownRequest.Ticket, 1, [row], outputs.Add));
+        Require(outputs.Count == 1);
+
     }
 
     private static void Require(bool condition)

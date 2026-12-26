@@ -8,6 +8,33 @@ export interface InventoryPort {
   listen(callback: (message: unknown) => void): () => void;
 }
 
+
+/** Narrow WebView message surface supplied by the owner of an already admitted renderer. */
+export interface InventoryRendererMessages {
+  postMessage(message: InventoryControl): void;
+  addEventListener(type: 'message', callback: (event: { readonly data: unknown }) => void): void;
+  removeEventListener(type: 'message', callback: (event: { readonly data: unknown }) => void): void;
+}
+
+/** Adapts the explicit native channel. It never discovers or admits a host. */
+export function createInventoryPort(channel: InventoryRendererMessages, ended: AbortSignal): InventoryPort {
+  return {
+    ended,
+    post(message) {
+      if (ended.aborted) throw new Error('Inventory renderer is unavailable.');
+      channel.postMessage(message);
+    },
+    listen(callback) {
+      if (ended.aborted) return () => {};
+      const receive = (event: { readonly data: unknown }) => {
+        if (!ended.aborted) callback(event.data);
+      };
+      channel.addEventListener('message', receive);
+      return () => channel.removeEventListener('message', receive);
+    },
+  };
+}
+
 let nextSubscription = 0;
 
 /** Uses only the explicitly supplied port. The native owner verifies the document and authorizes the actual subscription. */

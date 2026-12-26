@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 
@@ -9,6 +10,8 @@ namespace ApplicationCompanion;
 internal sealed class InventoryRendererSubscription
 {
     private const int ControlLimit = 1024;
+    private const int MaxRows = 256;
+    private const int MaxFrameBytes = 256 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private const long MaxSafeInteger = 9_007_199_254_740_991;
     private readonly string generation;
@@ -26,6 +29,8 @@ internal sealed class InventoryRendererSubscription
         internal Ticket(long subscription) { Subscription = subscription; }
         internal long Subscription { get; }
     }
+
+    internal sealed record InventoryRow(string id, string? ipAddress, string? macAddress, string? manufacturer, string? model);
 
     internal enum Action { Subscribe, Unsubscribe }
     internal readonly record struct Change(Action Action, Ticket Ticket);
@@ -73,6 +78,54 @@ internal sealed class InventoryRendererSubscription
         if (!IsCurrent(ticket) || nextRevision < 0 || nextRevision > MaxSafeInteger || nextRevision <= revision)
             return false;
         revision = nextRevision;
+        return true;
+    }
+
+
+    // All calls are serialized by the admitted renderer dispatcher. The sink
+    // must immediately post to that document and must not queue a later send.
+    internal bool TryPostSnapshot(Ticket ticket, long nextRevision, InventoryRow[] rows, System.Action<string> post)
+    {
+        if (!IsCurrent(ticket) || rows.Length > MaxRows) return false;
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var snapshotRows = new List<InventoryRow>(rows.Length);
+        foreach (var row in rows)
+        {
+            if (row is null || !ValidDisplay(row.id) || !ids.Add(row.id) ||
+                (row.ipAddress is not null && !CanonicalIp(row.ipAddress)) ||
+                (row.macAddress is not null && !CanonicalMac(row.macAddress)) ||
+                (row.manufacturer is not null && !ValidDisplay(row.manufacturer)) ||
+                (row.model is not null && !ValidDisplay(row.model))) return false;
+            snapshotRows.Add(row);
+        }
+        var frame = new
+        {
+            version = 1, type = "inventory.snapshot", generation, subscription = ticket.Subscription,
+            snapshot = new { version = 1, generation, revision = nextRevision, rows = snapshotRows }
+        };
+        string json = JsonSerializer.Serialize(frame);
+        if (StrictUtf8.GetByteCount(json) > MaxFrameBytes || !TryAdvance(ticket, nextRevision)) return false;
+        try { post(json); }
+        catch { Retire(); throw; }
+        return true;
+    }
+
+    private static bool ValidDisplay(string? value)
+    {
+        if (value is null || value.Length is < 1 or > 128 || value.Any(c => c < ' ' || c == '\x7f')) return false;
+        try { return StrictUtf8.GetByteCount(value) > 0; }
+        catch (EncoderFallbackException) { return false; }
+    }
+
+    private static bool CanonicalIp(string value) => value.Length is >= 7 and <= 15 &&
+        IPAddress.TryParse(value, out var address) && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+        address.ToString() == value;
+
+    private static bool CanonicalMac(string value)
+    {
+        if (value.Length != 17 || value == "00:00:00:00:00:00" || !"02468ace".Contains(value[1])) return false;
+        for (int i = 0; i < value.Length; i++)
+            if (i % 3 == 2 ? value[i] != ':' : value[i] is not (>= '0' and <= '9' or >= 'a' and <= 'f')) return false;
         return true;
     }
 
