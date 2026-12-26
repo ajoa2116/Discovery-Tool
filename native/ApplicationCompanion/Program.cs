@@ -7,7 +7,7 @@ namespace ApplicationCompanion;
 
 internal static class Program
 {
-    internal static readonly string[] Modes = ["normal", "exit", "disconnect", "timeout", "wrong-peer", "assignment-failure",
+    internal static readonly string[] Modes = ["normal", "inventory-transport", "exit", "disconnect", "timeout", "wrong-peer", "assignment-failure",
         "bad-nonce", "bad-generation", "bad-navigation-id", "extra-field", "malformed-message", "oversized-message", "replay",
         "challenge-timeout", "late-response", "early-message", "unapproved-navigation", "redirect", "same-url-redirect",
         "popup", "frame", "post-ready-navigation", "reload", "fragment", "renderer-loss", "delivery-wrong-ack",
@@ -81,7 +81,7 @@ internal static class Program
         Wire.Shape(readiness, "READY", "generation"); int generation = readiness.GetProperty("generation").GetInt32();
         if (generation < 1) throw new IOException();
         await parent.Send(new { v = 1, type = "READY", pid = child.Process.Id, generation });
-        bool offered = false, delivered = false, activated = false, redeemed = false;
+        bool offered = false, delivered = false, activated = false, redeemed = false, inventoryComplete = false;
         var session = new SessionRelay(generation);
         string id = "", nonce = "", digest = ""; long expiresAt = 0;
         while (true)
@@ -91,6 +91,15 @@ internal static class Program
             if (!command.IsCompleted)
             {
                 var value = await pulse; child.Verify(pipe); await RejectFailure(parent, channel, value);
+                if (mode == "inventory-transport" && Wire.Text(value, "type") == "INVENTORY_FIXTURE_COMPLETE")
+                {
+                    Wire.Shape(value, "INVENTORY_FIXTURE_COMPLETE", "generation");
+                    if (inventoryComplete || value.GetProperty("generation").GetInt32() != generation) throw new IOException();
+                    inventoryComplete = true;
+                    await channel.Send(new { v = 1, type = "ACK" });
+                    await parent.Send(new { v = 1, type = "INVENTORY_FIXTURE_COMPLETE", generation });
+                    continue;
+                }
                 Pulse(value, generation); await channel.Send(new { v = 1, type = "ACK" }); await parent.Send(new { v = 1, type = "ALIVE" }); continue;
             }
             var request = await command; string type = Wire.Text(request, "type");
@@ -106,6 +115,7 @@ internal static class Program
                 catch { /* Job disposal is the bounded fallback. */ }
                 return;
             }
+            if (mode == "inventory-transport") throw new IOException(); // This fixture accepts only STOP.
             command = parent.Read(int.MaxValue); // Exactly one reader on each channel.
             if (type.StartsWith("SESSION_", StringComparison.Ordinal))
             {

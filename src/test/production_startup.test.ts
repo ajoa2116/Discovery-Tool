@@ -340,4 +340,39 @@ check('Disposing a live renderer subscription sends only its matching unsubscrib
   assert.equal(sent[0].type, 'inventory.subscribe');
 });
 
+
+check('Partial renderer listener registration is retired even when adding the listener throws', () => {
+  const host = new AbortController();
+  let retained: ((event: { readonly data: unknown }) => void) | undefined;
+  let removed = 0;
+  const port = createInventoryPort({
+    postMessage() { assert.fail('a failed attachment must not subscribe'); },
+    addEventListener(_, listener) { retained = listener; throw Error('attach failed'); },
+    removeEventListener(_, listener) { assert.equal(listener, retained); removed++; throw Error('remove failed'); },
+  }, host.signal);
+  let closed = 0;
+  connectProductionInventory(port, 'generation-a', () => assert.fail('retired listener delivered'), () => closed++);
+  assert.equal(removed, 1);
+  assert.equal(closed, 1);
+  assert.ok(retained);
+  retained({ data: {} });
+});
+
+check('Renderer channel removes its listener when host loss occurs during registration', () => {
+  const host = new AbortController();
+  let retained: ((event: { readonly data: unknown }) => void) | undefined;
+  let removed = 0;
+  const port = createInventoryPort({
+    postMessage() { assert.fail('an ended attachment must not subscribe'); },
+    addEventListener(_, listener) { retained = listener; host.abort(); },
+    removeEventListener(_, listener) { assert.equal(listener, retained); removed++; },
+  }, host.signal);
+  let closed = 0;
+  connectProductionInventory(port, 'generation-a', () => assert.fail('ended listener delivered'), () => closed++);
+  assert.equal(removed, 1);
+  assert.equal(closed, 1);
+  assert.ok(retained);
+  retained({ data: {} });
+});
+
 console.log(JSON.stringify({ cases }));

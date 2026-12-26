@@ -120,6 +120,56 @@ internal static class InventoryRendererSubscriptionTests
         Require(!shutdownTransport.TryPostSnapshot(shutdownRequest.Ticket, 1, [row], outputs.Add));
         Require(outputs.Count == 1);
 
+        const string source = "https://companion-fixture.invalid/ready.html";
+        object host = new();
+        bool currentDocument = true;
+        using var attachmentOwner = new CancellationTokenSource();
+        using var attachmentRenderer = new CancellationTokenSource();
+        var attachedGate = new InventoryRendererSubscription("session-a", attachmentOwner.Token, attachmentRenderer.Token, end);
+        var posted = new List<string>();
+        var attachment = new InventoryRendererAttachment(host, source, attachedGate, () => currentDocument, posted.Add);
+        Require(!attachment.TryReceive(new object(), source, subscribe, out _));
+        Require(!attachment.TryReceive(host, source + "#changed", subscribe, out _));
+        Require(!attachment.TryReceive(host, source, subscribe.Replace("session-a", "foreign"), out _));
+        Require(!attachment.TryReceive(host, source, "{", out _));
+        Require(!attachment.TryReceive(host, source, subscribe + new string(' ', 1024), out _));
+        Require(attachment.TryReceive(host, source, subscribe, out var attachedRequest));
+        Require(!attachment.TryReceive(host, source, subscribe, out _));
+        Require(!attachment.TryDeliver(attachedRequest.Ticket, 1, new InventoryRendererSubscription.InventoryRow[257]));
+        string heavy = new('\u754c', 128);
+        var oversized = Enumerable.Range(0, 256).Select(i => row with
+            { id = FormattableString.Invariant($"row-{i}"), manufacturer = heavy, model = heavy }).ToArray();
+        Require(!attachment.TryDeliver(attachedRequest.Ticket, 1, oversized));
+        Require(posted.Count == 0);
+        Require(attachment.TryDeliver(attachedRequest.Ticket, 1, [row]));
+        Require(!attachment.TryDeliver(attachedRequest.Ticket, 1, [row]));
+        Require(attachment.TryReceive(host, source, unsubscribe, out _));
+        Require(!attachment.TryDeliver(attachedRequest.Ticket, 2, [row]));
+        Require(attachment.TryReceive(host, source, subscribe.Replace(":1}", ":2}"), out var attachedNext));
+        currentDocument = false;
+        Require(!attachment.TryDeliver(attachedNext.Ticket, 2, [row]));
+        currentDocument = true;
+        Require(!attachment.TryReceive(host, source, subscribe.Replace(":1}", ":3}"), out _));
+        Require(posted.Count == 1);
+
+        var failedGate = new InventoryRendererSubscription("session-a", attachmentOwner.Token, attachmentRenderer.Token, end);
+        var failedAttachment = new InventoryRendererAttachment(host, source, failedGate, () => true, _ => throw new IOException());
+        Require(failedAttachment.TryReceive(host, source, subscribe, out var failedRequest));
+        bool failedPost = false;
+        try { failedAttachment.TryDeliver(failedRequest.Ticket, 0, [row]); }
+        catch (IOException) { failedPost = true; }
+        Require(failedPost);
+        Require(!failedAttachment.TryReceive(host, source, subscribe.Replace(":1}", ":2}"), out _));
+
+        var cancelledGate = new InventoryRendererSubscription("session-a", attachmentOwner.Token, attachmentRenderer.Token, end);
+        var cancelled = new InventoryRendererAttachment(host, source, cancelledGate, () => true, posted.Add);
+        Require(cancelled.TryReceive(host, source, subscribe, out var cancelledRequest));
+        attachmentOwner.Cancel();
+        Require(!cancelled.TryDeliver(cancelledRequest.Ticket, 1, [row]));
+        cancelled.Detach();
+        Require(!cancelled.IsLive);
+        Require(posted.Count == 1);
+
     }
 
     private static void Require(bool condition)

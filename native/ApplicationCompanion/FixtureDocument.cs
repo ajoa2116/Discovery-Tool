@@ -24,6 +24,26 @@ internal static class FixtureDocument
             _ => "send(r);"
         };
         string early = mode == "early-message" ? "send({v:1,type:'READY',generation:1,navigationId:'1',nonce:'early'});" : "";
+        string inventory = mode == "inventory-transport" ? """
+            if (window === window.top && location.href === 'https://companion-fixture.invalid/ready.html') {
+              let binding = null;
+              window.chrome.webview.addEventListener('message', ({data}) => {
+                if (data?.type === 'INVENTORY_FIXTURE_READY' && data.generation === 'fixture-1' && binding === null) {
+                  binding = {version:1, generation:data.generation, subscription:1};
+                  send({...binding, type:'inventory.subscribe'});
+                  return;
+                }
+                if (!binding || data?.type !== 'inventory.snapshot' || data.version !== binding.version ||
+                    data.generation !== binding.generation || data.subscription !== binding.subscription ||
+                    data.snapshot?.version !== binding.version || data.snapshot.generation !== binding.generation ||
+                    data.snapshot.revision !== 0 || data.snapshot.rows?.length !== 1 ||
+                    data.snapshot.rows[0]?.id !== 'fixture-camera') return;
+                document.getElementById('fixture-proof').textContent = 'Native inventory snapshot received';
+                send({...binding, type:'inventory.unsubscribe'});
+                binding = false;
+              });
+            }
+            """ : "";
         return """
             <!doctype html><html><head><meta charset="utf-8"><title>Trusted companion fixture</title></head>
             <body><h1 id="fixture-proof">CCTV trusted companion fixture</h1><p>Isolated trusted document. No camera connection.</p>
@@ -40,6 +60,6 @@ internal static class FixtureDocument
                   c.v !== 1 || c.type !== 'CHALLENGE' || typeof c.nonce !== 'string' ||
                   typeof c.generation !== 'number' || typeof c.navigationId !== 'string') return;
               const r = {v:1,type:'READY',generation:c.generation,navigationId:c.navigationId,nonce:c.nonce};
-            """ + action + "\n});\n" + early + "\n</script></body></html>";
+            """ + action + "\n});\n" + early + "\n" + (inventory.Length == 0 ? "" : inventory + "\n") + "</script></body></html>";
     }
 }

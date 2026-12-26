@@ -19,6 +19,37 @@ internal sealed class FixtureWindow : Form
     private bool busy, terminal, announced;
     private long started, lastPulse;
     private readonly string mode;
+    private InventoryRendererAttachment? inventory;
+    private CancellationTokenSource? inventoryEnded;
+    private bool inventoryComplete, inventoryProofSent;
+
+    private void AttachInventoryFixture(CoreWebView2 core)
+    {
+        if (mode != "inventory-transport" || terminal || inventory is not null || !document.IsReady ||
+            core.Source != DocumentReadiness.ApprovedUrl || pipe?.IsConnected != true) throw new IOException();
+        int generation = document.Generation;
+        string address = FormattableString.Invariant($"fixture-{generation}");
+        inventoryEnded = new CancellationTokenSource();
+        var gate = new InventoryRendererSubscription(address, inventoryEnded.Token, inventoryEnded.Token,
+            DateTimeOffset.UtcNow.AddSeconds(30));
+        inventory = new InventoryRendererAttachment(core, DocumentReadiness.ApprovedUrl, gate,
+            () => !terminal && document.IsReady && document.Generation == generation &&
+                ReferenceEquals(view.CoreWebView2, core) && core.Source == DocumentReadiness.ApprovedUrl &&
+                pipe?.IsConnected == true,
+            core.PostWebMessageAsJson);
+        core.PostWebMessageAsJson(System.Text.Json.JsonSerializer.Serialize(new { type = "INVENTORY_FIXTURE_READY", generation = address }));
+    }
+
+    private void DetachInventoryFixture()
+    {
+        inventory?.Detach();
+        inventory = null;
+        if (inventoryEnded is not { } lifetime) return;
+        inventoryEnded = null;
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+
     internal FixtureWindow(string name, int parent, string mode)
     {
         this.mode = mode;
@@ -30,6 +61,7 @@ internal sealed class FixtureWindow : Form
         {
             if (terminal) return;
             if (session.Expired) { await Fail("SESSION_EXPIRED"); return; }
+            if (!inventoryComplete && inventory is { IsLive: false }) { await Fail("SESSION_EXPIRED"); return; }
             if ((!announced && Environment.TickCount64 - started >= 12000) || document.Expired) { await Fail("READINESS_TIMEOUT"); return; }
             if (!document.IsReady || busy || Environment.TickCount64 - lastPulse < 500) return;
             busy = true;
@@ -39,7 +71,9 @@ internal sealed class FixtureWindow : Form
                 try
                 {
                     if (terminal) return;
-                    await wire!.Send(new { v = 1, type = "PULSE", generation = document.Generation });
+                    bool proof = inventoryComplete && !inventoryProofSent;
+                    await wire!.Send(new { v = 1, type = proof ? "INVENTORY_FIXTURE_COMPLETE" : "PULSE", generation = document.Generation });
+                    if (proof) inventoryProofSent = true;
                     await HandleCommand(await wire.Read(3000)); lastPulse = Environment.TickCount64;
                 }
                 finally { ipc.Release(); }
@@ -47,7 +81,7 @@ internal sealed class FixtureWindow : Form
             catch { await Fail("BOOTSTRAP_REJECTED"); }
             finally { busy = false; }
         };
-        FormClosing += (_, _) => { terminal = true; document.Invalidate(); bootstrap.Invalidate(); session.Invalidate(); timer.Stop(); CloseRuntimeJobs(); view.Dispose(); pipe?.Dispose(); };
+        FormClosing += (_, _) => { terminal = true; DetachInventoryFixture(); document.Invalidate(); bootstrap.Invalidate(); session.Invalidate(); timer.Stop(); CloseRuntimeJobs(); view.Dispose(); pipe?.Dispose(); };
         FormClosed += (_, _) => { timer.Dispose(); };
     }
     private async Task Start(string name, int parent)
@@ -107,16 +141,32 @@ internal sealed class FixtureWindow : Form
                 try { core.PostWebMessageAsJson(document.Complete(core.Source, e.NavigationId, e.IsSuccess)); }
                 catch { await Fail("NAVIGATION_REJECTED"); }
             };
-            core.WebMessageReceived += async (_, e) =>
+            core.WebMessageReceived += async (sender, e) =>
             {
                 if (terminal) return;
                 if (document.Expired) { await Fail("READINESS_TIMEOUT"); return; }
                 try
                 {
+                    if (inventory is { } attached)
+                    {
+                        if (!attached.TryReceive(sender, e.Source, e.WebMessageAsJson, out var change))
+                        { await Fail("MESSAGE_REJECTED"); return; }
+                        if (change.Action == InventoryRendererSubscription.Action.Subscribe &&
+                            !attached.TryDeliver(change.Ticket, 0,
+                                [new InventoryRendererSubscription.InventoryRow("fixture-camera", null, null, "Fixture", null)]))
+                            await Fail("MESSAGE_REJECTED");
+                        if (change.Action == InventoryRendererSubscription.Action.Unsubscribe)
+                        {
+                            attached.Detach();
+                            inventoryComplete = true;
+                        }
+                        return;
+                    }
                     document.Accept(e.Source, core.Source, e.WebMessageAsJson);
                     await ipc.WaitAsync();
                     try { if (terminal || !document.IsReady) return; await wire.Send(new { v = 1, type = "READY", generation = document.Generation }); announced = true; lastPulse = Environment.TickCount64; }
                     finally { ipc.Release(); }
+                    if (mode == "inventory-transport" && !terminal) AttachInventoryFixture(core);
                     if (mode == "disconnect") { pipe.Dispose(); return; }
                     if (mode == "exit") { Close(); return; }
                     if (mode == "renderer-loss") { try { await core.CallDevToolsProtocolMethodAsync("Page.crash", "{}"); } catch { /* ProcessFailed is the required proof. */ } }
@@ -130,7 +180,7 @@ internal sealed class FixtureWindow : Form
     private async Task Fail(string code)
     {
         if (terminal) return;
-        terminal = true; document.Invalidate(); bootstrap.Invalidate(); session.Invalidate(); timer.Stop();
+        terminal = true; DetachInventoryFixture(); document.Invalidate(); bootstrap.Invalidate(); session.Invalidate(); timer.Stop();
         try
         {
             await ipc.WaitAsync();
@@ -151,6 +201,7 @@ internal sealed class FixtureWindow : Form
     {
         if (terminal || !document.IsReady) throw new IOException();
         string type = Wire.Text(command, "type");
+        if (mode == "inventory-transport" && type is not ("ACK" or "CLOSE")) throw new IOException();
         if (type == "SESSION_PROBE") { await wire!.Send(await session.Probe(command)); return; }
         if (type == "CLOSE") { Wire.Shape(command, "CLOSE"); Close(); return; }
         if (type == "ACK") { Wire.Shape(command, "ACK"); return; }

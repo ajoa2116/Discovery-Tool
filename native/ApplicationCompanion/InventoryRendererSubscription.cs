@@ -129,6 +129,8 @@ internal sealed class InventoryRendererSubscription
         return true;
     }
 
+    internal bool IsLive => Live();
+
     internal void Retire()
     {
         retired = true;

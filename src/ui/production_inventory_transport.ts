@@ -26,11 +26,23 @@ export function createInventoryPort(channel: InventoryRendererMessages, ended: A
     },
     listen(callback) {
       if (ended.aborted) return () => {};
+      let active = true;
       const receive = (event: { readonly data: unknown }) => {
-        if (!ended.aborted) callback(event.data);
+        if (active && !ended.aborted) callback(event.data);
       };
-      channel.addEventListener('message', receive);
-      return () => channel.removeEventListener('message', receive);
+      const detach = () => {
+        if (!active) return;
+        active = false;
+        channel.removeEventListener('message', receive);
+      };
+      try {
+        channel.addEventListener('message', receive);
+      } catch (error) {
+        try { detach(); } catch { /* The retired listener cannot deliver. */ }
+        throw error;
+      }
+      if (ended.aborted) detach();
+      return detach;
     },
   };
 }
