@@ -7,7 +7,7 @@ namespace ApplicationCompanion;
 
 internal static class Program
 {
-    internal static readonly string[] Modes = ["normal", "inventory-transport", "exit", "disconnect", "timeout", "wrong-peer", "assignment-failure",
+    internal static readonly string[] Modes = ["normal", "inventory-transport", "inventory-react", "exit", "disconnect", "timeout", "wrong-peer", "assignment-failure",
         "bad-nonce", "bad-generation", "bad-navigation-id", "extra-field", "malformed-message", "oversized-message", "replay",
         "challenge-timeout", "late-response", "early-message", "unapproved-navigation", "redirect", "same-url-redirect",
         "popup", "frame", "post-ready-navigation", "reload", "fragment", "renderer-loss", "delivery-wrong-ack",
@@ -91,7 +91,7 @@ internal static class Program
             if (!command.IsCompleted)
             {
                 var value = await pulse; child.Verify(pipe); await RejectFailure(parent, channel, value);
-                if (mode == "inventory-transport" && Wire.Text(value, "type") == "INVENTORY_FIXTURE_COMPLETE")
+                if (FixtureDocument.IsInventoryMode(mode) && Wire.Text(value, "type") == "INVENTORY_FIXTURE_COMPLETE")
                 {
                     Wire.Shape(value, "INVENTORY_FIXTURE_COMPLETE", "generation");
                     if (inventoryComplete || value.GetProperty("generation").GetInt32() != generation) throw new IOException();
@@ -115,7 +115,7 @@ internal static class Program
                 catch { /* Job disposal is the bounded fallback. */ }
                 return;
             }
-            if (mode == "inventory-transport") throw new IOException(); // This fixture accepts only STOP.
+            if (FixtureDocument.IsInventoryMode(mode)) throw new IOException(); // This fixture accepts only STOP.
             command = parent.Read(int.MaxValue); // Exactly one reader on each channel.
             if (type.StartsWith("SESSION_", StringComparison.Ordinal))
             {

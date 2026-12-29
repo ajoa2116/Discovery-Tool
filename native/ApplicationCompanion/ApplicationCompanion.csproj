@@ -6,6 +6,9 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup><PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4191.47]" /></ItemGroup>
+  <ItemGroup Condition="'$(InventoryFixtureBundle)' != ''">
+    <EmbeddedResource Include="$(InventoryFixtureBundle)" LogicalName="InventoryFixture.js" />
+  </ItemGroup>
   <Target Name="RemoveUnusedWpfBinding" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup><Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" /></ItemGroup>
   </Target>

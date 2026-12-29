@@ -25,7 +25,7 @@ internal sealed class FixtureWindow : Form
 
     private void AttachInventoryFixture(CoreWebView2 core)
     {
-        if (mode != "inventory-transport" || terminal || inventory is not null || !document.IsReady ||
+        if (!FixtureDocument.IsInventoryMode(mode) || terminal || inventory is not null || !document.IsReady ||
             core.Source != DocumentReadiness.ApprovedUrl || pipe?.IsConnected != true) throw new IOException();
         int generation = document.Generation;
         string address = FormattableString.Invariant($"fixture-{generation}");
@@ -91,6 +91,14 @@ internal sealed class FixtureWindow : Form
             pipe = await WindowsBoundary.Connect(name, parent); wire = new Wire(pipe, pipe);
             started = Environment.TickCount64; timer.Start();
             if (mode == "timeout") return;
+            byte[]? inventoryScript = null;
+            if (mode == "inventory-react")
+            {
+                using var resource = typeof(FixtureWindow).Assembly.GetManifestResourceStream("InventoryFixture.js");
+                if (resource is null || resource.Length is < 1 or > 2 * 1024 * 1024) throw new IOException("RUNTIME_UNAVAILABLE");
+                inventoryScript = new byte[(int)resource.Length];
+                resource.ReadExactly(inventoryScript);
+            }
             string profile = Path.Combine(Path.GetTempPath(), "CCTVApplicationCompanion", Guid.NewGuid().ToString("N"));
             var environment = await CoreWebView2Environment.CreateAsync(null, profile);
             var options = environment.CreateCoreWebView2ControllerOptions(); options.IsInPrivateModeEnabled = true;
@@ -123,6 +131,13 @@ internal sealed class FixtureWindow : Form
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, e) =>
             {
+                if (!terminal && inventoryScript is not null && e.Request.Uri == FixtureDocument.ReactScriptUrl &&
+                    e.Request.Method == "GET" && e.ResourceContext == CoreWebView2WebResourceContext.Script)
+                {
+                    e.Response = environment.CreateWebResourceResponse(new MemoryStream(inventoryScript, writable: false), 200, "OK",
+                        "Content-Type: application/javascript; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff");
+                    return;
+                }
                 if (terminal || e.Request.Uri != DocumentReadiness.ApprovedUrl || e.ResourceContext != CoreWebView2WebResourceContext.Document)
                 { e.Response = environment.CreateWebResourceResponse(Stream.Null, 403, "Blocked", "Content-Type: text/plain"); return; }
                 if (mode is "redirect" or "same-url-redirect")
@@ -131,9 +146,11 @@ internal sealed class FixtureWindow : Form
                     e.Response = environment.CreateWebResourceResponse(Stream.Null, 302, "Found", "Location: " + target + "\r\nCache-Control: no-store"); return;
                 }
                 // Frame mode relaxes CSP solely to exercise the independent native frame boundary.
+                string scriptPolicy = inventoryScript is null ? "script-src 'unsafe-inline'; " :
+                    $"script-src 'unsafe-inline' {FixtureDocument.ReactScriptUrl}; ";
                 string framePolicy = mode == "frame" ? "frame-src about:" : "frame-src 'none'";
                 e.Response = environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(FixtureDocument.Html(mode))), 200, "OK",
-                    "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; " + framePolicy + "; connect-src 'none'; base-uri 'none'; form-action 'none'");
+                    "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; " + scriptPolicy + framePolicy + "; connect-src 'none'; base-uri 'none'; form-action 'none'");
             };
             core.NavigationCompleted += async (_, e) =>
             {
@@ -153,7 +170,8 @@ internal sealed class FixtureWindow : Form
                         { await Fail("MESSAGE_REJECTED"); return; }
                         if (change.Action == InventoryRendererSubscription.Action.Subscribe &&
                             !attached.TryDeliver(change.Ticket, 0,
-                                [new InventoryRendererSubscription.InventoryRow("fixture-camera", null, null, "Fixture", null)]))
+                                [new InventoryRendererSubscription.InventoryRow("fixture-camera", null, null, "Fixture",
+                                    mode == "inventory-react" ? "Inventory proof" : null)]))
                             await Fail("MESSAGE_REJECTED");
                         if (change.Action == InventoryRendererSubscription.Action.Unsubscribe)
                         {
@@ -166,7 +184,7 @@ internal sealed class FixtureWindow : Form
                     await ipc.WaitAsync();
                     try { if (terminal || !document.IsReady) return; await wire.Send(new { v = 1, type = "READY", generation = document.Generation }); announced = true; lastPulse = Environment.TickCount64; }
                     finally { ipc.Release(); }
-                    if (mode == "inventory-transport" && !terminal) AttachInventoryFixture(core);
+                    if (FixtureDocument.IsInventoryMode(mode) && !terminal) AttachInventoryFixture(core);
                     if (mode == "disconnect") { pipe.Dispose(); return; }
                     if (mode == "exit") { Close(); return; }
                     if (mode == "renderer-loss") { try { await core.CallDevToolsProtocolMethodAsync("Page.crash", "{}"); } catch { /* ProcessFailed is the required proof. */ } }
@@ -201,7 +219,7 @@ internal sealed class FixtureWindow : Form
     {
         if (terminal || !document.IsReady) throw new IOException();
         string type = Wire.Text(command, "type");
-        if (mode == "inventory-transport" && type is not ("ACK" or "CLOSE")) throw new IOException();
+        if (FixtureDocument.IsInventoryMode(mode) && type is not ("ACK" or "CLOSE")) throw new IOException();
         if (type == "SESSION_PROBE") { await wire!.Send(await session.Probe(command)); return; }
         if (type == "CLOSE") { Wire.Shape(command, "CLOSE"); Close(); return; }
         if (type == "ACK") { Wire.Shape(command, "ACK"); return; }

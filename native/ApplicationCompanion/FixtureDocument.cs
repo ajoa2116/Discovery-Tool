@@ -2,6 +2,9 @@ namespace ApplicationCompanion;
 
 internal static class FixtureDocument
 {
+    internal const string ReactScriptUrl = "https://companion-fixture.invalid/inventory.js";
+    internal static bool IsInventoryMode(string mode) => mode is "inventory-transport" or "inventory-react";
+
     // Fixed adversarial fixture variants; no externally supplied URL or code.
     internal static string Html(string mode)
     {
@@ -44,6 +47,8 @@ internal static class FixtureDocument
               });
             }
             """ : "";
+        string react = mode == "inventory-react"
+            ? FormattableString.Invariant($"""<div id="inventory-fixture-root"></div><script src="{ReactScriptUrl}"></script>""") : "";
         return """
             <!doctype html><html><head><meta charset="utf-8"><title>Trusted companion fixture</title></head>
             <body><h1 id="fixture-proof">CCTV trusted companion fixture</h1><p>Isolated trusted document. No camera connection.</p>
@@ -60,6 +65,6 @@ internal static class FixtureDocument
                   c.v !== 1 || c.type !== 'CHALLENGE' || typeof c.nonce !== 'string' ||
                   typeof c.generation !== 'number' || typeof c.navigationId !== 'string') return;
               const r = {v:1,type:'READY',generation:c.generation,navigationId:c.navigationId,nonce:c.nonce};
-            """ + action + "\n});\n" + early + "\n" + (inventory.Length == 0 ? "" : inventory + "\n") + "</script></body></html>";
+            """ + action + "\n});\n" + early + "\n" + (inventory.Length == 0 ? "" : inventory + "\n") + "</script>" + react + "</body></html>";
     }
 }

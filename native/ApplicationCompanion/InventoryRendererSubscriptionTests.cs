@@ -120,6 +120,15 @@ internal static class InventoryRendererSubscriptionTests
         Require(!shutdownTransport.TryPostSnapshot(shutdownRequest.Ticket, 1, [row], outputs.Add));
         Require(outputs.Count == 1);
 
+        Require(FixtureDocument.IsInventoryMode("inventory-react"));
+        Require(FixtureDocument.IsInventoryMode("inventory-transport"));
+        Require(!FixtureDocument.IsInventoryMode("normal"));
+        string reactDocument = FixtureDocument.Html("inventory-react");
+        Require(reactDocument.Contains("id=\"inventory-fixture-root\"", StringComparison.Ordinal));
+        Require(reactDocument.Contains(FixtureDocument.ReactScriptUrl, StringComparison.Ordinal));
+        Require(!FixtureDocument.Html("normal").Contains(FixtureDocument.ReactScriptUrl, StringComparison.Ordinal));
+        Require(!FixtureDocument.Html("inventory-transport").Contains(FixtureDocument.ReactScriptUrl, StringComparison.Ordinal));
+
         const string source = "https://companion-fixture.invalid/ready.html";
         object host = new();
         bool currentDocument = true;
