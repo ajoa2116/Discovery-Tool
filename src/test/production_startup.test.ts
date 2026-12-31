@@ -3,6 +3,7 @@ import { classifyInventoryRequest, projectInventory } from '../server/production
 import { decodeInventoryControl, decodeInventoryFrame, decodeInventorySnapshot, INVENTORY_DOCUMENT_ORIGIN, MAX_INVENTORY_FRAME_BYTES, MAX_INVENTORY_ROWS } from '../shared/production_inventory.ts';
 import type { Device } from '../types/index.ts';
 import { connectProductionInventory, createInventoryPort, type InventoryPort, type InventoryRendererMessages } from '../ui/production_inventory_transport.ts';
+import { createInventoryCapture, INVENTORY_CAPTURE_MS } from '../ui/companion_inventory_fixture_capture.ts';
 
 const headers = ['Host', '127.0.0.1:3001', 'Origin', INVENTORY_DOCUMENT_ORIGIN];
 const snapshotRequest = { method: 'GET', httpVersion: '1.1', url: '/api/project/session', rawHeaders: headers };
@@ -10,6 +11,50 @@ const eventsRequest = { method: 'GET', httpVersion: '1.1', url: '/ws', rawHeader
   'Connection', 'Upgrade', 'Sec-WebSocket-Key', 'AAAAAAAAAAAAAAAAAAAAAA==', 'Sec-WebSocket-Version', '13'] };
 const cases: string[] = [];
 function check(name: string, caseFn: () => void) { caseFn(); cases.push(name); }
+
+function captureFixture(visible = true) {
+  let frame: (timestamp: number) => void = () => {};
+  let reveals = 0, schedules = 0, cancellations = 0;
+  const completions: boolean[] = [];
+  const capture = createInventoryCapture(
+    () => reveals++, () => visible, completed => completions.push(completed),
+    callback => {
+      schedules++;
+      frame = callback;
+      return () => { cancellations++; };
+    },
+  );
+  return { capture, completions, tick: (time: number) => frame(time), setVisible: (value: boolean) => { visible = value; },
+    counts: () => [reveals, schedules, cancellations] };
+}
+
+check('Fixture capture waits for exactly one matching row and one bounded hold', () => {
+  const f = captureFixture();
+  f.capture.observe(false); f.tick(0);
+  assert.deepEqual(f.counts(), [0, 0, 0]);
+  f.capture.observe(true); f.capture.observe(true);
+  assert.deepEqual(f.counts(), [1, 1, 0]);
+  f.tick(100);
+  f.tick(100 + INVENTORY_CAPTURE_MS - 1);
+  assert.deepEqual(f.completions, []);
+  f.tick(100 + INVENTORY_CAPTURE_MS); f.tick(100 + INVENTORY_CAPTURE_MS + 1); f.capture.observe(true);
+  assert.deepEqual(f.completions, [true]);
+  assert.deepEqual(f.counts(), [1, 3, 0]);
+});
+
+check('Fixture capture replacement, invisibility and cancellation suppress proof', () => {
+  const changed = captureFixture();
+  changed.capture.observe(true); changed.capture.observe(false); changed.tick(INVENTORY_CAPTURE_MS); changed.capture.observe(true);
+  assert.deepEqual(changed.completions, [false]);
+  const hidden = captureFixture();
+  hidden.capture.observe(true); hidden.tick(0); hidden.setVisible(false); hidden.tick(10);
+  hidden.setVisible(true); hidden.tick(INVENTORY_CAPTURE_MS);
+  assert.deepEqual(hidden.completions, [false]);
+  const ended = captureFixture();
+  ended.capture.observe(true); ended.capture.cancel(); ended.tick(INVENTORY_CAPTURE_MS); ended.capture.observe(true);
+  assert.deepEqual(ended.completions, []);
+  assert.deepEqual(ended.counts(), [1, 1, 1]);
+});
 
 check('Only the literal inventory GET and receive-only upgrade shapes classify', () => {
   assert.equal(classifyInventoryRequest(snapshotRequest), 'snapshot');

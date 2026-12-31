@@ -51,6 +51,25 @@ test('partial startup failures clean every acquired resource', async () => {
   }
 });
 
+test('unexpected listener loss retires the unbound backend and still denies inventory', async () => {
+  for (const channel of ['http', 'ws'] as const) {
+    const f = lifecycleFixture();
+    await f.backend.start();
+    await f.backend.initialized();
+    f[channel].emit('close');
+    assert.equal(f.backend.status().state, 'stopping');
+    assert.ok(f.signals.every(signal => signal.aborted));
+    assert.equal((await f.backend.failure).message,
+      channel === 'http' ? 'Backend listener ended.' : 'Backend WebSocket ended.');
+    assert.equal((await f.request('localhost:3001', '/api/project/session')).status, 401);
+    assert.equal(f.verifyUpgrade({ method: 'GET', url: '/ws', headers: {}, rawHeaders: ['Host', 'localhost:3001'] }), false);
+    await f.backend.shutdown();
+    assert.equal(f.backend.status().state, 'stopped');
+    assert.equal(f.http.listenerCount('close'), 0);
+    assert.equal(f.ws.listenerCount('close'), 0);
+  }
+});
+
 test('shutdown during initialization/binding ignores late completions and callbacks', async () => {
   const recovery = deferred<any>(), credentials = deferred<void>();
   const f = lifecycleFixture({ delayListen: true, recovery: recovery.promise, credentials: credentials.promise });

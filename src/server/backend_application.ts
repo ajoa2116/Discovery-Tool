@@ -704,7 +704,6 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
     replacementAuthority.retire(); // Revoke synchronously, before any awaited cleanup.
     state = 'stopping';
     closing = Promise.resolve().then(async () => {
-      await cleanup(() => authentication.dispose());
       await cleanup(() => browserSessionTimer?.cancel()); browserSessionTimer = undefined;
       await cleanup(() => unsubscribe?.()); unsubscribe = undefined;
       await cleanup(() => cameraRenderers.dispose()); await cleanup(() => cameraBrowserSessions.clear());
@@ -724,6 +723,7 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
       state = 'stopped';
       if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'Backend cleanup failed.');
     });
+    try { authentication.dispose(); } catch (error) { cleanupErrors.push(error); }
     deps.nonAuthorizingBinding?.ended.removeEventListener('abort', lostBridge);
     initializationAbort.abort();
     try { deps.nonAuthorizingBinding?.revoke(); } catch (error) { cleanupErrors.push(error); }
@@ -752,9 +752,10 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
       try {
         server = (deps.createHttpServer ?? createServer)(app);
         server.on('error', fail);
+        server.once('close', lostListener);
         if (deps.nonAuthorizingBinding) {
           if (!(server instanceof HttpsServer)) throw new Error('Native binding requires HTTPS.');
-          server.on('connection', connected); server.once('close', lostListener);
+          server.on('connection', connected);
           deps.nonAuthorizingBinding.ended.addEventListener('abort', lostBridge, { once: true });
           if (deps.nonAuthorizingBinding.ended.aborted) throw new Error('Native backend binding ended.');
         }
@@ -762,7 +763,7 @@ export function constructBackend(dependencies: BackendDependencies = {}) {
         wss = (deps.createWebSocketServer ?? (options => new WebSocketServer(options)))({ server, path: '/ws', maxPayload: 256, perMessageDeflate: false,
           verifyClient: (info: { req: IncomingMessage }) => live() && authentication.verifyUpgrade(info.req) });
         wss.on('error', fail); wss.on('connection', acceptConnection);
-        if (deps.nonAuthorizingBinding) wss.once('close', lostWebSocket);
+        wss.once('close', lostWebSocket);
         initializationAbort.signal.throwIfAborted();
         unsubscribe = pipelineEngine.subscribe(onPipelineEvent);
         initializationAbort.signal.throwIfAborted();
